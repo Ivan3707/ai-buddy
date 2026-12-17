@@ -53,3 +53,11 @@ test('page messages are not heard outside the web app; an orphaned script remove
   ctx.invalidate();
   assert.equal(ctx.buddy.log.at(-1), 'remove');
 });
+
+test('a change of the shared account discards the old widget even outside the site', () => {
+  ctx.buddy.log.length = 0;
+  ctx.chrome.storage.onChanged.emit({auth: {oldValue: {sub: 'a'}, newValue: {sub: 'a'}}}, 'local');
+  assert.deepEqual(ctx.buddy.log, []);
+  ctx.chrome.storage.onChanged.emit({auth: {oldValue: {sub: 'a'}, newValue: {sub: 'b'}}}, 'local');
+  assert.ok(ctx.buddy.log.includes('remove'));
+});

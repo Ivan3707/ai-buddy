@@ -92,7 +92,7 @@ func (d Dependencies) publicProfile(ctx context.Context, user *model.User) (publ
 		if err != nil && !errors.Is(err, repository.ErrNotFound) {
 			return profile, err
 		}
-		if err == nil && buddy != nil {
+		if err == nil && buddy != nil && buddy.ID != user.ID && buddy.Role == model.RoleBuddy {
 			profile.Buddy = &buddyProfile{ID: buddy.ID.String(), FirstName: buddy.FirstName, LastName: buddy.LastName, TelegramUsername: buddy.TelegramUsername}
 		}
 	}
@@ -101,7 +101,7 @@ func (d Dependencies) publicProfile(ctx context.Context, user *model.User) (publ
 		if err != nil && !errors.Is(err, repository.ErrNotFound) {
 			return profile, err
 		}
-		if err == nil && lead != nil {
+		if err == nil && lead != nil && lead.ID != user.ID && lead.Role == model.RoleTeamlead {
 			profile.Teamlead = &buddyProfile{ID: lead.ID.String(), FirstName: lead.FirstName, LastName: lead.LastName, TelegramUsername: lead.TelegramUsername}
 		}
 	}

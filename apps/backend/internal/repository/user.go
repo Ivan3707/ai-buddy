@@ -77,7 +77,7 @@ func (r *UserRepository) GetByID(
 			last_login_at, first_name, last_name, telegram_username, department, team,
 			teamlead_id,birth_date,employed_since
 		FROM users
-		WHERE id = $1
+		WHERE id = $1 AND active
 	`
 
 	return r.getUser(ctx, query, id)
@@ -92,7 +92,7 @@ func (r *UserRepository) GetByEmail(
 			last_login_at, first_name, last_name, telegram_username, department, team,
 			teamlead_id,birth_date,employed_since
 		FROM users
-		WHERE LOWER(email) = LOWER($1)
+		WHERE LOWER(email) = LOWER($1) AND active
 	`
 
 	return r.getUser(ctx, query, email)
@@ -108,7 +108,7 @@ func (r *UserRepository) RecordLogin(
 		WITH previous AS (
 			SELECT id, last_login_at IS NULL AS is_first_login
 			FROM users
-			WHERE id = $1
+			WHERE id = $1 AND active
 			FOR UPDATE
 		)
 		UPDATE users AS u
@@ -139,22 +139,25 @@ func (r *UserRepository) ListAssignedInterns(ctx context.Context, actorID uuid.U
 	query := `SELECT id, email, password_hash, role, profession, buddy_id, created_at, corporate_id,
 		last_login_at, first_name, last_name, telegram_username, department, team,
 		teamlead_id, birth_date, employed_since
-		FROM users WHERE role='intern' AND ` + column + `=$1
+		FROM users WHERE active AND role='intern' AND ` + column + `=$1
 		ORDER BY last_name NULLS LAST, first_name NULLS LAST, email`
 	return r.listUsers(ctx, query, actorID)
 }
 
-func (r *UserRepository) ListByRole(ctx context.Context, role model.UserRole) ([]model.User, error) {
+func (r *UserRepository) ListCoSupervisors(ctx context.Context, actorID uuid.UUID, role model.UserRole) ([]model.User, error) {
 	query := `SELECT id, email, password_hash, role, profession, buddy_id, created_at, corporate_id,
 		last_login_at, first_name, last_name, telegram_username, department, team,
 		teamlead_id, birth_date, employed_since
-		FROM users WHERE role=$1
+		FROM users u WHERE u.active AND u.role=$1 AND EXISTS (
+ SELECT 1 FROM users i WHERE i.active AND i.role='intern' AND (
+ ($1='buddy' AND i.teamlead_id=$2 AND i.buddy_id=u.id) OR
+ ($1='teamlead' AND i.buddy_id=$2 AND i.teamlead_id=u.id)))
 		ORDER BY last_name NULLS LAST, first_name NULLS LAST, email`
-	return r.listUsers(ctx, query, role)
+	return r.listUsers(ctx, query, role, actorID)
 }
 
-func (r *UserRepository) listUsers(ctx context.Context, query string, arg any) ([]model.User, error) {
-	rows, err := r.db.QueryContext(ctx, query, arg)
+func (r *UserRepository) listUsers(ctx context.Context, query string, args ...any) ([]model.User, error) {
+	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list users: %w", err)
 	}

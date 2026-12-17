@@ -25,7 +25,7 @@ def _turn(messages: list[dict[str, str]]) -> Turn:
     # there is no real user behind a back-office call.
     ctx = UserContext.model_construct(user_id="system", role="buddy", tasks=[], open_requests=[], allowed_actions=[])
     req = AgentChatRequest.model_construct(message=messages[-1]["content"], history=[], user_context=ctx)
-    return Turn(req, [], messages)
+    return Turn(req, [], messages, service=True)
 
 
 async def complete(llm: LLM, messages: list[dict[str, str]]) -> tuple[str, Usage]:

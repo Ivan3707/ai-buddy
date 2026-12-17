@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"strings"
 	"testing"
+
+	"github.com/nvkmaksim/ai-buddy/backend/migrations"
 )
 
 func requireIsolatedTestDatabase(t *testing.T, db *sql.DB, ctx context.Context) {
@@ -26,7 +28,7 @@ func requireIsolatedTestDatabase(t *testing.T, db *sql.DB, ctx context.Context) 
 	`).Scan(&version); err != nil {
 		t.Fatalf("read Goose version: %v", err)
 	}
-	if version != 7 {
-		t.Fatalf("test database must use Goose version 7, got %d", version)
+	if int64(version) != migrations.LatestVersion() {
+		t.Fatalf("unexpected test database Goose version %d", version)
 	}
 }

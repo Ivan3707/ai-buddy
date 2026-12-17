@@ -3,7 +3,7 @@ from fastapi.testclient import TestClient
 
 from app.brief import brief_query, changed_requests, run_brief, template_brief
 from app.config import Settings
-from app.llm import TextDelta
+from app.llm import TextDelta, ToolCall
 from app.main import create_app
 from app.schemas import BriefRequest, UserContext
 from conftest import parse_sse, user_context
@@ -54,6 +54,7 @@ def test_llm_brief_uses_task_query_and_no_tools():
         async def stream(self, turn):
             self.turns.append(turn)
             yield TextDelta("Бриф [1]")
+            yield ToolCall("show_form", '{"form":"note"}')
 
     from app.retrieval import BM25Retriever, Doc
     r = BM25Retriever([Doc("ml", "ML", "u", "baseline модели рекомендаций воспроизвести"), Doc("x", "X", "u", "кофе")])
@@ -64,6 +65,7 @@ def test_llm_brief_uses_task_query_and_no_tools():
                                            Settings(provider="openai_compatible", model="m"))]
     events = asyncio.run(collect())
     turn = spy.turns[0]
+    assert "form" not in dict(events)
     assert turn.tools == [] and turn.hits[0].doc.id == "ml"
     assert "Прошлый визит" in turn.messages[-1]["content"]
     assert dict(events)["sources"]["sources"][0]["id"] == "ml"

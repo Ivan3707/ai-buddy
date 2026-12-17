@@ -15,7 +15,8 @@ func (d Dependencies) RegisterTeamRoutes(mux *http.ServeMux, authenticated func(
 
 func (d Dependencies) buddiesHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		users, err := d.Team.ListBuddies(r.Context())
+		actor, _ := middleware.CurrentUser(r.Context())
+		users, err := d.Team.ListBuddies(r.Context(), actor.ID)
 		if err != nil {
 			writeServiceError(w, err)
 			return
@@ -46,7 +47,8 @@ func (d Dependencies) assignedInternsHandler() http.HandlerFunc {
 
 func (d Dependencies) teamleadsHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		users, err := d.Team.ListTeamleads(r.Context())
+		actor, _ := middleware.CurrentUser(r.Context())
+		users, err := d.Team.ListTeamleads(r.Context(), actor.ID)
 		if err != nil {
 			writeServiceError(w, err)
 			return

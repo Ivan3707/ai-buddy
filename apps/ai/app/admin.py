@@ -4,6 +4,7 @@ The LLM key never leaves this service: responses carry only normalized numbers a
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from typing import Any
@@ -12,6 +13,7 @@ from urllib.parse import urlparse
 import httpx
 from fastapi import APIRouter, Request
 
+from . import budget
 from .config import Settings
 from .kb_docs import indexed_docs
 
@@ -80,14 +82,15 @@ async def fetch_balance(settings: Settings, transport: httpx.AsyncBaseTransport 
 @router.get("/v1/admin/llm")
 async def admin_llm(request: Request):
     settings: Settings = request.app.state.settings
-    limiter = getattr(request.app.state, "limiter", None)
+    status = (await asyncio.to_thread(budget.status, settings) if settings.mode == "llm"
+              else request.app.state.limiter.budget_status())
     return {
         "provider": _provider_name(settings),
         "mode": settings.mode,
         "model": settings.model if settings.mode == "llm" else "",
         "fallback_model": settings.fallback_model,
         "balance": await fetch_balance(settings, getattr(request.app.state, "admin_transport", None)),
-        "budget": limiter.budget_status() if limiter else None,
+        "budget": status,
     }
 
 
@@ -96,7 +99,7 @@ async def run_ping(settings: Settings, transport: httpx.AsyncBaseTransport | Non
         return {"ok": True, "mode": "mock", "model": "", "latency_ms": 0, "answer": "pong (mock)",
                 "input_tokens": 0, "output_tokens": 0, "error": ""}
     body: dict[str, Any] = {"model": settings.model, "messages": [{"role": "user", "content": PING_PROMPT}],
-                            "max_tokens": 16}
+                            "max_tokens": min(16, settings.max_output_tokens)}
     body.update(settings.extra_body)
     if settings.temperature is not None:
         body["temperature"] = settings.temperature
@@ -104,6 +107,7 @@ async def run_ping(settings: Settings, transport: httpx.AsyncBaseTransport | Non
     result: dict[str, Any] = {"ok": False, "mode": "llm", "model": settings.model, "latency_ms": 0, "answer": "",
                               "input_tokens": 0, "output_tokens": 0, "error": ""}
     try:
+        reservation = await budget.reserve(settings, body)
         async with httpx.AsyncClient(transport=transport, timeout=httpx.Timeout(10.0, read=30.0)) as client:
             resp = await client.post(f"{settings.base_url}/chat/completions", json=body,
                                      headers={"Authorization": f"Bearer {settings.api_key}"})
@@ -114,9 +118,14 @@ async def run_ping(settings: Settings, transport: httpx.AsyncBaseTransport | Non
         data = resp.json()
         message = ((data.get("choices") or [{}])[0].get("message")) or {}
         usage = data.get("usage") or {}
+        await reservation.settle(usage)
+        if not budget.valid_usage(usage):
+            usage = {}
         result.update(ok=True, answer=str(message.get("content") or "").strip()[:200],
                       input_tokens=int(usage.get("prompt_tokens") or 0),
                       output_tokens=int(usage.get("completion_tokens") or 0))
+    except budget.BudgetError:
+        result.update(error=budget.MESSAGE)
     except httpx.TimeoutException:
         result.update(latency_ms=int((time.monotonic() - t0) * 1000), error="Таймаут ответа модели.")
     except (httpx.HTTPError, ValueError, AttributeError, TypeError) as e:

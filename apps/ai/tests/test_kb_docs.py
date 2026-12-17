@@ -63,3 +63,10 @@ def test_suggestions_endpoint(monkeypatch):
     client = TestClient(create_app(retriever=BM25Retriever(load_markdown_kb(KB))))
     body = client.get("/v1/suggestions").json()
     assert body["suggestions"] and {"question", "doc_id", "title", "heading", "url", "excerpt"} <= set(body["suggestions"][0])
+
+
+def test_unpublished_markdown_is_not_indexed(tmp_path):
+    for visibility in ("private", ""):
+        (tmp_path / "secret.md").write_text(
+            f"---\nid: secret\nupdated: 2026-09-01\nvisibility: {visibility}\ntitle: Closed\nurl: https://wiki/test\n---\nHidden", encoding="utf-8")
+        assert not load_markdown_kb(tmp_path)

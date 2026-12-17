@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .agent import cited_sources
+from . import budget
 from .llm import LLM, MOCK_MIN_SCORE, LLMError
 from .llm_text import complete, is_mock, parse_json_object
 from .prompts import render_kb
@@ -152,4 +153,6 @@ async def mentor_draft(body: MentorDraftRequest, request: Request):
         return await make_draft(body, state.retriever, state.llm, state.settings.top_k, state.settings.min_score)
     except LLMError as e:
         log.warning("mentor draft llm error code=%s", e.code)
+        if e.code == "budget":
+            return JSONResponse(status_code=429, content={"error": e.code, "message": budget.MESSAGE})
         return JSONResponse(status_code=502, content={"error": e.code})

@@ -1,4 +1,5 @@
 ---
+visibility: public
 id: git-workflow
 title: Git и merge request
 url: https://wiki.demo.local/process/git

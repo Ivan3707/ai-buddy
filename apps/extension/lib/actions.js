@@ -76,10 +76,12 @@ export function describeActionStatus(action) {
 export function describeResult(result) {
   const request = result?.request;
   if (request && typeof request.number === 'string') {
-    const status = REQUEST_STATUSES[request.status] || request.status || 'создана';
+    const status = REQUEST_STATUSES[request.status] || request.status || 'зарегистрирована';
+    const tone = request.status === 'rejected' ? 'error' : 'success';
+    const comment = request.decision_comment ? ` Комментарий руководителя: ${request.decision_comment}` : '';
     const approver = request.approver ? ` Согласующий: ${String(request.approver).replace(/\.$/, '')}.` : '';
     const link = typeof request.id === 'string' && request.id ? {requestId: request.id} : {};
-    return {tone: 'success', text: `Заявка ${request.number} создана, статус: ${status}.${approver}`, ...link};
+    return {tone, text: `Заявка ${request.number} ${status}.${approver}${comment}`, ...link};
   }
   if (result?.mentor_question) {
     return {tone: 'success', text: 'Вопрос передан наставнику. Ответ появится в разделе вопросов.'};

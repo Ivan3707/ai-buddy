@@ -90,7 +90,7 @@ type AttachmentAccess struct {
 
 func (r *TaskCommentRepository) Attachment(ctx context.Context, id uuid.UUID) (*AttachmentAccess, error) {
 	v := &AttachmentAccess{}
-	e := r.db.QueryRowContext(ctx, `SELECT a.filename,a.content_type,a.data,p.user_id,u.buddy_id,u.teamlead_id FROM task_attachments a JOIN task_comments c ON c.id=a.comment_id JOIN user_checklist_progress p ON p.id=c.progress_id JOIN users u ON u.id=p.user_id WHERE a.id=$1`, id).Scan(&v.File.Filename, &v.File.ContentType, &v.File.Data, &v.Owner, &v.BuddyID, &v.TeamleadID)
+	e := r.db.QueryRowContext(ctx, `SELECT a.filename,a.content_type,a.data,p.user_id,u.buddy_id,u.teamlead_id FROM task_attachments a JOIN task_comments c ON c.id=a.comment_id JOIN user_checklist_progress p ON p.id=c.progress_id JOIN users u ON u.id=p.user_id WHERE a.id=$1 AND u.active`, id).Scan(&v.File.Filename, &v.File.ContentType, &v.File.Data, &v.Owner, &v.BuddyID, &v.TeamleadID)
 	if errors.Is(e, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}

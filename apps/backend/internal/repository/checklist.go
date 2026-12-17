@@ -166,7 +166,7 @@ func (r *ChecklistRepository) GetItems(
 func (r *ChecklistRepository) GetItemsForUser(ctx context.Context, checklistID, userID uuid.UUID) ([]model.ChecklistItem, error) {
 	query := `SELECT i.id,i.checklist_id,i.stage_id,COALESCE(p.title_override,i.title),
 	 COALESCE(p.description_override,i.description),COALESCE(p.expected_result_override,i.expected_result),
-	 i.requires_review,COALESCE(p.estimated_minutes_override,i.estimated_minutes),COALESCE(p.due_at_override,i.due_at),
+	 i.requires_review,COALESCE(p.estimated_minutes_override,i.estimated_minutes),CASE WHEN p.due_at_cleared THEN NULL ELSE COALESCE(p.due_at_override,i.due_at) END,
 	 i.assigned_user_id,COALESCE(p.position,i.position),i.created_at
 	 FROM checklist_items i LEFT JOIN user_checklist_progress p ON p.checklist_item_id=i.id AND p.user_id=$2
 	 WHERE i.checklist_id=$1 AND (i.assigned_user_id IS NULL OR i.assigned_user_id=$2) AND p.hidden_at IS NULL

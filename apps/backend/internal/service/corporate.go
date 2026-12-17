@@ -22,6 +22,7 @@ var (
 )
 
 type CorporateEmployee struct {
+	Active        *bool             `json:"active,omitempty"`
 	ID            string            `json:"id"`
 	Email         string            `json:"email"`
 	Role          model.UserRole    `json:"role"`

@@ -313,7 +313,7 @@ func (s *seeder) request(ctx context.Context, u *model.User, kind string, params
 	if err != nil {
 		return err
 	}
-	if _, err := s.assistant.CreateRequest(ctx, u, kind, raw); err != nil {
+	if _, _, err := s.assistant.CreateRequest(ctx, u, kind, raw, nil); err != nil {
 		return fmt.Errorf("%s for %s: %w", kind, u.Email, err)
 	}
 	return nil

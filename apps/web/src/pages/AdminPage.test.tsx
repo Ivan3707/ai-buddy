@@ -24,7 +24,7 @@ const ACCOUNTS = [
 const LLM: AdminLlm = {
   provider: 'openrouter', mode: 'llm', model: 'qwen/qwen-flash', fallback_model: '',
   balance: { available: true, usage: 2.5, limit: 10, limit_remaining: 7.5, usage_daily: 0.1, usage_weekly: 0.5, usage_monthly: 2.5, is_free_tier: false, label: null, note: '' },
-  budget: { daily_tokens_limit: 1000, daily_tokens_used: 250, per_minute_limit: 20 },
+  budget: { daily_units_limit: 500, daily_units_used: 150, daily_tokens_limit: 1000, daily_tokens_used: 250, per_minute_limit: 20 },
 };
 const SYSTEM: AdminSystem = {
   checks: [
@@ -85,6 +85,7 @@ describe('админ-панель', () => {
     await userEvent.click(screen.getByRole('tab', { name: 'API и модель' }));
     expect(await screen.findByText('qwen/qwen-flash')).toBeInTheDocument();
     expect(screen.getByRole('progressbar', { name: 'Использование лимита' })).toHaveAttribute('aria-valuenow', '25');
+    expect(screen.getByText(/150 из 500/)).toBeInTheDocument();
     expect(screen.getByRole('progressbar', { name: 'Дневной бюджет токенов' })).toHaveAttribute('aria-valuenow', '25');
     await userEvent.click(screen.getByRole('button', { name: 'Проверить модель' }));
     const result = await screen.findByText(/Модель отвечает/);

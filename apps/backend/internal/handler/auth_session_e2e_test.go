@@ -18,6 +18,7 @@ import (
 	"github.com/nvkmaksim/ai-buddy/backend/internal/repository"
 	"github.com/nvkmaksim/ai-buddy/backend/internal/security"
 	"github.com/nvkmaksim/ai-buddy/backend/internal/service"
+	"github.com/nvkmaksim/ai-buddy/backend/migrations"
 )
 
 func TestAuthSessionsHTTPIntegration(t *testing.T) {
@@ -40,8 +41,8 @@ func TestAuthSessionsHTTPIntegration(t *testing.T) {
 	if dbName != "ai_buddy_test" && !strings.HasPrefix(dbName, "ai_buddy_verify_") {
 		t.Fatalf("unsafe DB %q", dbName)
 	}
-	if err = db.QueryRowContext(ctx, `SELECT max(version_id) FROM goose_db_version WHERE is_applied`).Scan(&version); err != nil || version != 7 {
-		t.Fatalf("expected Goose v6: %d %v", version, err)
+	if err = db.QueryRowContext(ctx, `SELECT max(version_id) FROM goose_db_version WHERE is_applied`).Scan(&version); err != nil || int64(version) != migrations.LatestVersion() {
+		t.Fatalf("unexpected Goose version: %d %v", version, err)
 	}
 	hash, err := security.HashPassword("strong-password-123")
 	if err != nil {

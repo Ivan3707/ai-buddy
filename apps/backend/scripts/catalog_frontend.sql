@@ -31,7 +31,7 @@ BEGIN
     IF actual IS DISTINCT FROM expected THEN RAISE EXCEPTION 'Existing Frontend stages differ from демо v2'; END IF;
 
     SELECT COALESCE(jsonb_agg(jsonb_build_array(i.position,s.position,i.title,i.description,i.expected_result,i.requires_review,i.estimated_minutes,i.assigned_user_id) ORDER BY i.position),'[]'::jsonb)
-      INTO actual FROM checklist_items i JOIN checklist_stages s ON s.id=i.stage_id WHERE i.checklist_id=target_checklist_id;
+      INTO actual FROM checklist_items i JOIN checklist_stages s ON s.id=i.stage_id WHERE i.checklist_id=target_checklist_id AND i.assigned_user_id IS NULL;
     SELECT jsonb_agg(jsonb_build_array(position,stage_position,title,description,expected_result,requires_review,estimated_minutes,NULL) ORDER BY position)
       INTO expected FROM (VALUES
         (1,1,'Запустить веб-проект команды','Установить разрешённые зависимости и запустить существующее приложение локально','Фронтенд работает локально',false,90),

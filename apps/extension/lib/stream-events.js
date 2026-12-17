@@ -9,7 +9,8 @@ export const STATUS_LABELS = Object.freeze({
 });
 
 export const ERROR_LABELS = Object.freeze({
-  llm_unavailable: 'AI-сервис временно недоступен.',
+  llm_unavailable: 'Модель временно недоступна. Поиск по базе знаний работает.',
+  ai_unavailable: 'AI-сервис временно недоступен.',
   timeout: 'AI не ответил вовремя.',
   rate_limited: 'Слишком много запросов. Подождите немного.',
   internal: 'Внутренняя ошибка сервиса.',
@@ -84,6 +85,8 @@ export function normalizeAction(value) {
 }
 
 export function errorFrom(code, message) {
+  // Preserve the safe explanation for storage failures and generation budgets.
+  if ((code === 'rate_limited' || code === 'internal') && isString(message) && message.trim()) return {code, message};
   const known = isString(code) && Object.hasOwn(ERROR_LABELS, code);
   return {
     code: known ? code : 'internal',
@@ -150,7 +153,7 @@ export function failureCode(error) {
   if (error?.name === 'StreamIdleTimeoutError' || error?.name === 'TimeoutError') return 'timeout';
   if (typeof error?.status === 'number') {
     if (error.status === 429) return 'rate_limited';
-    if (error.status === 502 || error.status === 503 || error.status === 504) return 'llm_unavailable';
+    if (error.status === 502 || error.status === 503 || error.status === 504) return 'ai_unavailable';
     return 'internal';
   }
   return 'network'; // fetch() rejects with TypeError when the backend is unreachable

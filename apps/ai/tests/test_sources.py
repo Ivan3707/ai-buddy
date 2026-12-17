@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from app import sources
 from app.config import Settings
-from app.llm import TextDelta
+from app.llm import LLMError, TextDelta
 from app.main import DATA, create_app
 from app.retrieval import BM25Retriever, DenseRetriever, Doc, HybridRetriever
 from app.sources import (ConfluenceSource, MarkdownSource, SourceError, make_source, rebuild_retriever,
@@ -127,6 +127,12 @@ class SpyLLM:
         yield TextDelta("ok")
 
 
+class OfflineLLM:
+    async def stream(self, turn):
+        raise LLMError("llm_unavailable")
+        yield
+
+
 def test_reload_swaps_index_used_by_chat(chat_body):
     llm = SpyLLM()
     app = create_app(Settings(rag_mode="bm25"), llm=llm)
@@ -140,8 +146,15 @@ def test_reload_swaps_index_used_by_chat(chat_body):
     assert "done" in events and llm.hits == ["confluence-1"]
 
 
-@pytest.mark.parametrize("source", [FakeSource([]), FakeSource([], error=SourceError("down"))])
-def test_failed_or_empty_reload_keeps_old_index(source):
+@pytest.mark.parametrize("kind", ["missing_directory", "malformed_response", "unavailable"])
+def test_failed_reload_keeps_old_index(tmp_path, kind):
+    if kind == "missing_directory":
+        source = MarkdownSource(tmp_path / "missing")
+    elif kind == "malformed_response":
+        transport = httpx.MockTransport(lambda r: httpx.Response(200, json={}))
+        source = ConfluenceSource("https://wiki.example", "t", "DEMO", transport=transport)
+    else:
+        source = FakeSource([], error=SourceError("down"))
     app = create_app(Settings(rag_mode="bm25"))
     old = app.state.retriever
     app.state.kb_source = source
@@ -172,3 +185,23 @@ def test_no_periodic_reload_by_default(monkeypatch):
     with TestClient(app):
         time.sleep(0.05)
     assert app.state.retriever is old
+
+
+def test_revoking_last_article_clears_docs_and_chat(tmp_path, chat_body):
+    article = tmp_path / "demo.md"
+    markdown = "---\nid: demo\nurl: https://wiki/demo\nvisibility: public\ntitle: Парковка\nupdated: 2026-01-02\n---\nПарковка на уровне -2."
+    article.write_text(markdown, encoding="utf-8")
+    app = create_app(Settings(rag_mode="bm25"), llm=OfflineLLM())
+    app.state.kb_source = MarkdownSource(tmp_path)
+    client = TestClient(app)
+    assert client.post("/v1/kb/reload").json()["documents"] == 1
+    assert client.get("/v1/kb/docs/demo").status_code == 200
+    body = chat_body("Где парковка?")
+    before = dict(parse_sse(client.post("/v1/chat/stream", json=body).text))
+    assert before["sources"]["sources"][0]["id"] == "demo"
+
+    article.write_text(markdown.replace("public", "private"), encoding="utf-8")
+    assert client.post("/v1/kb/reload").json() == {"documents": 0, "chunks": 0, "source": "markdown"}
+    assert client.get("/v1/kb/docs/demo").status_code == 404
+    after = dict(parse_sse(client.post("/v1/chat/stream", json=body).text))
+    assert "sources" not in after and after["error"]["code"] == "llm_unavailable"

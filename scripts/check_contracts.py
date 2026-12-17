@@ -23,6 +23,17 @@ for name in sorted(shared_names):
     if backend_schemas[name] != ai_schemas[name]:
         raise ValueError(f"shared schema differs: {name}")
 
+request_body = backend["paths"]["/api/requests"]["post"]["requestBody"]["content"]["application/json"]["schema"]
+key_validator = Draft202012Validator(request_body["properties"]["idempotency_key"])
+for key, valid in (("я" * 4, False), ("я" * 65, True), ("я" * 128, True), ("я" * 129, False),
+                   ("1234 5678", False), ("12345678\n", False), ("1234\u00a05678", False)):
+    if key_validator.is_valid(key) != valid:
+        raise ValueError(f"Unexpected idempotency key validation for {key!r}")
+
+history_form = backend_schemas["ChatMessage"]["properties"].get("form")
+if history_form != backend_schemas["FormEvent"]["properties"]["form"]:
+    raise ValueError("Restored chat forms must have the same shape as streamed forms")
+
 backend_chat = backend["paths"]["/api/chat"]["post"]
 ai_chat = ai["paths"]["/chat"]["post"]
 for label, operation in (("backend /api/chat", backend_chat), ("AI /chat", ai_chat)):
@@ -36,7 +47,7 @@ for location in (("requestBody", "content", "application/json", "schema"),
     if left != right:
         raise ValueError(f"chat contract differs at {'/'.join(location)}")
 
-# The worker sends these four fields to AI /hint and consumes a nonempty hint.
+# The internal /hint contract remains available. The task timer runs locally.
 # /hint is an internal AI operation, so it has no matching backend API path.
 ai_hint = ai["paths"]["/hint"]["post"]
 hint_request = ai_hint["requestBody"]["content"]["application/json"]["schema"]
@@ -47,7 +58,7 @@ def _allows(schema, kind):
     return kind in declared if isinstance(declared, list) else declared == kind
 if any(not _allows(hint_request["properties"].get(name, {}), kind)
        for name, kind in hint_fields.items()):
-    raise ValueError("AI /hint request fields differ from the backend worker payload")
+    raise ValueError("AI /hint request fields differ from the documented payload")
 Draft202012Validator(hint_request).validate({
     "title": "Example task", "description": "", "expected_result": "",
     "estimated_minutes": 1,

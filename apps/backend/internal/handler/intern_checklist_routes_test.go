@@ -165,13 +165,11 @@ func TestStaffCanSeeIntern(t *testing.T) {
 
 type completeAdminStub struct {
 	Admin
-	open          bool
+
 	err           error
 	calls         int
 	actor, intern uuid.UUID
 }
-
-func (s *completeAdminStub) IsOpenForAll() bool { return s.open }
 
 func (s *completeAdminStub) CompleteChecklists(_ context.Context, actor, intern uuid.UUID) (service.DemoCompletion, error) {
 	s.calls++
@@ -203,18 +201,13 @@ func TestAdminCompleteChecklistsRoute(t *testing.T) {
 		t.Fatal("storage error leaked")
 	}
 
-	// Other roles only with the demo flag ADMIN_OPEN_FOR_ALL=1.
+	// Demo configuration cannot override the role check.
+	t.Setenv("ADMIN_OPEN_FOR_ALL", "1")
 	stub.err = nil
 	actor.Role = model.RoleIntern
 	calls := stub.calls
 	coverageRequest(t, router, token, http.MethodPost, path, "", 403)
 	if stub.calls != calls {
-		t.Fatal("intern reached the demo action without the demo flag")
-	}
-	open := &completeAdminStub{open: true}
-	router, token = coverageRouter(t, actor, Dependencies{Admin: open})
-	coverageRequest(t, router, token, http.MethodPost, "/api/admin/accounts/"+actor.ID.String()+"/complete-checklists", "", 200)
-	if open.intern != actor.ID {
-		t.Fatalf("demo intern did not complete own checklists: %+v", open)
+		t.Fatal("intern reached the demo action despite role check")
 	}
 }

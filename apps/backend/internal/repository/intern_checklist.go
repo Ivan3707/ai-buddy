@@ -38,6 +38,7 @@ type TaskOverrides struct {
 	ExpectedResult   *string
 	EstimatedMinutes *int
 	DueAt            *time.Time
+	ClearDueAt       bool
 }
 
 // LockProgress locks the intern's progress row of an item (FOR UPDATE). ErrNotFound when the item is
@@ -74,8 +75,9 @@ func (r *InternChecklistRepository) SetOverrides(ctx context.Context, progressID
 		description_override = COALESCE($3, description_override),
 		expected_result_override = COALESCE($4, expected_result_override),
 		estimated_minutes_override = COALESCE($5, estimated_minutes_override),
-		due_at_override = COALESCE($6, due_at_override)
-		WHERE id = $1`, progressID, o.Title, o.Description, o.ExpectedResult, o.EstimatedMinutes, o.DueAt)
+		due_at_override = CASE WHEN $7 THEN NULL ELSE COALESCE($6, due_at_override) END,
+		due_at_cleared = CASE WHEN $6 IS NOT NULL THEN false ELSE $7 OR due_at_cleared END
+		WHERE id = $1`, progressID, o.Title, o.Description, o.ExpectedResult, o.EstimatedMinutes, o.DueAt, o.ClearDueAt)
 	if err != nil {
 		return fmt.Errorf("update intern task: %w", err)
 	}

@@ -23,10 +23,10 @@ func (r *testTeamReader) ListAssignedInterns(_ context.Context, _ uuid.UUID, _ m
 	return r.interns, nil
 }
 
-func (r *testTeamReader) ListTeamleads(_ context.Context) ([]model.User, error) {
+func (r *testTeamReader) ListTeamleads(_ context.Context, _ uuid.UUID) ([]model.User, error) {
 	return r.leads, nil
 }
-func (r *testTeamReader) ListBuddies(_ context.Context) ([]model.User, error) {
+func (r *testTeamReader) ListBuddies(_ context.Context, _ uuid.UUID) ([]model.User, error) {
 	return r.leads, nil
 }
 

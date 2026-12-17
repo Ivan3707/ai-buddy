@@ -22,8 +22,8 @@ type UserRepository interface {
 
 type TeamReader interface {
 	ListAssignedInterns(context.Context, uuid.UUID, model.UserRole) ([]model.User, error)
-	ListTeamleads(context.Context) ([]model.User, error)
-	ListBuddies(context.Context) ([]model.User, error)
+	ListTeamleads(context.Context, uuid.UUID) ([]model.User, error)
+	ListBuddies(context.Context, uuid.UUID) ([]model.User, error)
 }
 
 type ChecklistReader interface {
@@ -81,9 +81,9 @@ type SessionService interface {
 // AssistantChat is the streaming chat, its history and answer feedback.
 type AssistantChat interface {
 	UserContext(context.Context, *model.User) (service.UserContext, error)
-	StartTurn(context.Context, uuid.UUID, *uuid.UUID, string) (uuid.UUID, []service.ChatTurn, error)
+	StartTurn(context.Context, uuid.UUID, *uuid.UUID) (uuid.UUID, []service.ChatTurn, error)
 	BriefConversation(context.Context, uuid.UUID) (uuid.UUID, error)
-	Relay(context.Context, uuid.UUID, uuid.UUID, string, any, service.Emit) error
+	Relay(context.Context, uuid.UUID, uuid.UUID, string, string, any, service.Emit) error
 	Messages(context.Context, uuid.UUID, *uuid.UUID) (*uuid.UUID, []service.ChatMessage, error)
 	Feedback(context.Context, uuid.UUID, uuid.UUID, string, string) error
 }
@@ -92,7 +92,7 @@ type AssistantChat interface {
 type AssistantActions interface {
 	Confirm(context.Context, *model.User, uuid.UUID) (service.ActionResult, error)
 	Cancel(context.Context, uuid.UUID, uuid.UUID) (service.PendingAction, error)
-	CreateRequest(context.Context, *model.User, string, json.RawMessage) (service.ActionResult, error)
+	CreateRequest(context.Context, *model.User, string, json.RawMessage, *string) (service.ActionResult, bool, error)
 	CreateQuestion(context.Context, *model.User, string) (service.MentorQuestion, error)
 }
 
@@ -101,11 +101,12 @@ type AssistantRequests interface {
 	ListRequests(context.Context, uuid.UUID, int) ([]service.ServiceRequest, error)
 	GetRequest(context.Context, *model.User, uuid.UUID) (service.ServiceRequest, error)
 	DecideRequest(context.Context, *model.User, uuid.UUID, string, string) (service.ServiceRequest, error)
-	StaffRequests(context.Context, *model.User) ([]map[string]any, error)
+	StaffRequests(context.Context, *model.User, string, int, int) ([]map[string]any, error)
 }
 
 // AssistantQuestions is the mentor side: escalated questions, answers and AI drafts.
 type AssistantQuestions interface {
+	RedirectQuestion(context.Context, *model.User, uuid.UUID, uuid.UUID) error
 	Questions(context.Context, *model.User, string) ([]service.MentorQuestion, error)
 	Answer(context.Context, *model.User, uuid.UUID, string) (service.MentorQuestion, error)
 	OwnQuestions(context.Context, *model.User) ([]service.MentorQuestion, error)
@@ -131,18 +132,17 @@ type Assistant interface {
 
 // Admin is what the admin panel routes need.
 type Admin interface {
-	IsOpenForAll() bool
-	AnswerFeedback(context.Context) (service.AnswerFeedback, error)
-	RestartOnboarding(context.Context, string) error
-	Accounts(context.Context) ([]service.AdminAccount, error)
+	AnswerFeedback(context.Context, uuid.UUID) (service.AnswerFeedback, error)
+	RestartOnboarding(context.Context, uuid.UUID, string) error
+	Accounts(context.Context, uuid.UUID) ([]service.AdminAccount, error)
 	KBLint(context.Context) (json.RawMessage, error)
 	KBGaps(context.Context) (json.RawMessage, error)
 	LLM(context.Context) (json.RawMessage, error)
 	LLMPing(context.Context) (json.RawMessage, error)
 	ReloadKB(context.Context) (json.RawMessage, error)
-	System(context.Context) service.AdminSystem
-	Notifications(context.Context) []service.NotificationInfo
-	CheckStuckTask(context.Context) (service.StuckCheck, error)
+	System(context.Context, uuid.UUID) service.AdminSystem
+	Notifications(context.Context, uuid.UUID) []service.NotificationInfo
+	CheckStuckTask(context.Context, uuid.UUID) (service.StuckCheck, error)
 	CompleteChecklists(ctx context.Context, actorID, internID uuid.UUID) (service.DemoCompletion, error)
 }
 

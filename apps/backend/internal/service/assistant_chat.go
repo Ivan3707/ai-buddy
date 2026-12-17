@@ -4,12 +4,14 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/nvkmaksim/ai-buddy/backend/internal/repository"
@@ -17,8 +19,8 @@ import (
 
 // ---------------------------------------------------------------- conversations
 
-// StartTurn checks the conversation owner, creates one when needed, returns prior turns and stores the user message.
-func (s *AssistantService) StartTurn(ctx context.Context, userID uuid.UUID, conversationID *uuid.UUID, message string) (uuid.UUID, []ChatTurn, error) {
+// StartTurn checks the conversation owner, creates one when needed and returns prior turns.
+func (s *AssistantService) StartTurn(ctx context.Context, userID uuid.UUID, conversationID *uuid.UUID) (uuid.UUID, []ChatTurn, error) {
 	id, err := s.conversation(ctx, userID, conversationID)
 	if err != nil {
 		return uuid.Nil, nil, err
@@ -27,14 +29,25 @@ func (s *AssistantService) StartTurn(ctx context.Context, userID uuid.UUID, conv
 	if err != nil {
 		return uuid.Nil, nil, err
 	}
-	history := []ChatTurn{}
-	for _, t := range historyRows {
-		if strings.TrimSpace(t.Content) != "" {
-			history = append(history, ChatTurn{Role: t.Role, Content: truncate(t.Content, 8000)})
+	// Keep a contiguous suffix. Never send an orphaned answer at the cutoff.
+	const maxHistoryRunes = 16000
+	left, start := maxHistoryRunes, len(historyRows)
+	for start > 0 {
+		t := &historyRows[start-1]
+		t.Content = truncate(t.Content, 8000)
+		size := utf8.RuneCountInString(t.Content)
+		if size > left {
+			break
 		}
+		left -= size
+		start--
 	}
-	if err := repository.NewAssistantRepository(s.db).AddUserMessage(ctx, id, message); err != nil {
-		return uuid.Nil, nil, fmt.Errorf("store message: %w", err)
+	history := []ChatTurn{}
+	for _, t := range historyRows[start:] {
+		if strings.TrimSpace(t.Content) == "" || (len(history) == 0 && t.Role != "user") {
+			continue
+		}
+		history = append(history, t)
 	}
 	return id, history, nil
 }
@@ -67,18 +80,46 @@ type Emit func(event string, data []byte) error
 // Relay calls an AI streaming endpoint and re-emits its events. The first event is `meta`; an AI `action`
 // (ActionProposal) is stored as a PendingAction and emitted as {"action": PendingAction}. The assistant message is
 // stored when the stream ends, even if the client went away.
-func (s *AssistantService) Relay(ctx context.Context, userID, conversationID uuid.UUID, path string, payload any, emit Emit) error {
+func (s *AssistantService) Relay(ctx context.Context, userID, conversationID uuid.UUID, question, path string, payload any, emit Emit) error {
+	// A reassignment during context assembly invalidates this conversation.
+	if _, err := s.conversation(ctx, userID, &conversationID); err != nil {
+		_ = emit("error", []byte(`{"code":"internal","message":"Диалог недоступен. Начните новый диалог."}`))
+		return err
+	}
 	messageID := uuid.New()
 	meta, _ := json.Marshal(map[string]string{"conversation_id": conversationID.String(), "message_id": messageID.String()})
 	if err := emit("meta", meta); err != nil {
 		return err
 	}
+	// Serialize each delivery with the reassignment trigger. Never keep
+	// the conversation locked while waiting for the next AI event.
+	var writeErr error
+	deliver := func(event string, data []byte) error {
+		if writeErr != nil {
+			return writeErr
+		}
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		err := withTransaction(ctx, s.db, func(tx *sql.Tx) error {
+			if err := repository.NewAssistantRepository(tx).LockConversation(ctx, userID, conversationID); err != nil {
+				return err
+			}
+			writeErr = emit(event, data)
+			return nil
+		})
+		if err != nil {
+			_ = emit("error", []byte(`{"code":"internal","message":"Диалог недоступен. Начните новый диалог."}`))
+			return err
+		}
+		return writeErr
+	}
 	started := time.Now()
 	var text strings.Builder
 	var sources json.RawMessage
-	var actionID *uuid.UUID
+	var proposal, done, form []byte
 	var finish *string
 	status := "ok"
+	var failure []byte
 
 	body, _ := json.Marshal(payload)
 	streamCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
@@ -96,14 +137,14 @@ func (s *AssistantService) Relay(ctx context.Context, userID, conversationID uui
 	}
 	if err != nil {
 		status = "ai_unavailable"
-		errData, _ := json.Marshal(map[string]string{"code": "llm_unavailable", "message": "AI-сервис недоступен. Попробуй ещё раз чуть позже."})
-		_ = emit("error", errData)
+		errData, _ := json.Marshal(map[string]string{"code": "ai_unavailable", "message": "AI-сервис недоступен. Попробуй ещё раз чуть позже."})
+		failure = errData
 	} else {
 		defer resp.Body.Close()
 		scanner := bufio.NewScanner(resp.Body)
 		scanner.Buffer(make([]byte, 64*1024), 1024*1024)
 		event := ""
-		for scanner.Scan() {
+		for done == nil && failure == nil && scanner.Scan() {
 			line := scanner.Text()
 			switch {
 			case strings.HasPrefix(line, "event:"):
@@ -126,47 +167,127 @@ func (s *AssistantService) Relay(ctx context.Context, userID, conversationID uui
 						sources = d.Sources
 					}
 				case "done":
+					done = data
 					var d struct {
 						FinishReason string `json:"finish_reason"`
 					}
 					if json.Unmarshal(data, &d) == nil && d.FinishReason != "" {
 						finish = &d.FinishReason
 					}
+					continue
 				case "error":
+					failure = data
 					status = "ai_error"
+					continue
 				case "action":
-					action, perr := s.storeProposal(ctx, userID, data)
-					if perr != nil {
-						log.Printf("assistant: store action proposal failed: %v", perr)
-						status = "action_error"
-						continue
-					}
-					actionID = &action.ID
-					data, _ = json.Marshal(map[string]PendingAction{"action": action})
+					proposal = data
+					continue
+				case "form":
+					form = data
+					continue
 				}
-				if err := emit(event, data); err != nil {
+				if err := deliver(event, data); err != nil {
+					if writeErr == nil {
+						return err
+					}
 					status = "client_gone"
 				}
 			}
 		}
-		if err := scanner.Err(); err != nil && status == "ok" {
+		if done == nil && failure == nil {
 			status = "stream_broken"
-			errData, _ := json.Marshal(map[string]string{"code": "timeout", "message": "Ответ прервался. Попробуй ещё раз."})
-			_ = emit("error", errData)
+			failure = []byte(`{"code":"timeout","message":"Ответ прервался. Попробуй ещё раз."}`)
 		}
 	}
-	// Persist with a fresh context: the client may have disconnected mid-stream.
+	// A short transaction after generation keeps a retry from duplicating the question
+	// or leaving a pending action without a corresponding chat message.
 	saveCtx, cancelSave := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancelSave()
-	if text.Len() > 0 || actionID != nil {
-		if err := repository.NewAssistantRepository(s.db).AddAssistantMessage(saveCtx, messageID, conversationID, truncate(text.String(), 16000), sources, actionID, finish); err != nil {
-			log.Printf("assistant: store reply failed: %v", err)
+	var action PendingAction
+	err = withTransaction(saveCtx, s.db, func(tx *sql.Tx) error {
+		repo := repository.NewAssistantRepository(tx)
+		if err := repo.LockConversation(saveCtx, userID, conversationID); err != nil {
+			return err
+		}
+		var actionID *uuid.UUID
+		if proposal != nil && done != nil {
+			a, err := storeProposal(saveCtx, repo, userID, proposal)
+			// An invalid optional suggestion may accompany a valid standalone answer.
+			if err != nil && !(err == ErrActionInvalid && finish != nil && *finish == "answered") {
+				return err
+			}
+			if err == nil {
+				action = a
+				actionID = &action.ID
+			}
+		}
+		reason := "error"
+		if finish != nil {
+			switch *finish {
+			case "answered":
+				if strings.TrimSpace(text.String()) != "" {
+					reason = *finish
+				}
+			case "action_proposed":
+				if actionID == nil {
+					return ErrActionInvalid
+				}
+				reason = *finish
+			case "form_shown", "no_answer":
+				reason = *finish
+			}
+		}
+		if question != "" {
+			if err := repo.AddUserMessage(saveCtx, conversationID, question, reason); err != nil {
+				return err
+			}
+		}
+		if done != nil {
+			// Only request forms have a stable submission key and a receipt.
+			var event struct {
+				Form json.RawMessage `json:"form"`
+			}
+			if form != nil && actionID == nil && reason == "form_shown" {
+				if err := json.Unmarshal(form, &event); err != nil {
+					return err
+				}
+				var spec struct {
+					Type string `json:"type"`
+				}
+				if err := json.Unmarshal(event.Form, &spec); err != nil {
+					return err
+				}
+				if spec.Type != "leave_request" && spec.Type != "access_request" {
+					event.Form = nil
+				}
+			}
+			if err := repo.AddAssistantMessage(saveCtx, messageID, conversationID, truncate(text.String(), 16000), sources, event.Form, actionID, finish); err != nil {
+				return err
+			}
+		}
+		return repo.TouchConversation(saveCtx, conversationID)
+	})
+	if err != nil {
+		log.Printf("assistant: store chat turn failed: %v", err)
+		_ = emit("error", []byte(`{"code":"internal","message":"Не удалось сохранить ответ. Проверьте историю и повторите вопрос."}`))
+		return err
+	}
+	log.Printf("assistant: path=%s conversation=%s status=%s latency_ms=%d action=%t", path, conversationID, status, time.Since(started).Milliseconds(), action.ID != uuid.Nil)
+	if failure != nil {
+		return deliver("error", failure)
+	}
+	if action.ID != uuid.Nil {
+		data, _ := json.Marshal(map[string]PendingAction{"action": action})
+		if err := deliver("action", data); err != nil {
+			return err
 		}
 	}
-	_ = repository.NewAssistantRepository(s.db).TouchConversation(saveCtx, conversationID)
-	log.Printf("assistant: path=%s conversation=%s status=%s latency_ms=%d action=%t",
-		path, conversationID, status, time.Since(started).Milliseconds(), actionID != nil)
-	return nil
+	if form != nil {
+		if err := deliver("form", form); err != nil {
+			return err
+		}
+	}
+	return deliver("done", done)
 }
 
 func nullJSON(raw json.RawMessage) any {
@@ -184,7 +305,7 @@ func truncate(s string, runes int) string {
 	return string(r[:runes])
 }
 
-func (s *AssistantService) storeProposal(ctx context.Context, userID uuid.UUID, data []byte) (PendingAction, error) {
+func storeProposal(ctx context.Context, repo *repository.AssistantRepository, userID uuid.UUID, data []byte) (PendingAction, error) {
 	var in struct {
 		Proposal struct {
 			Type    string          `json:"type"`
@@ -199,7 +320,10 @@ func (s *AssistantService) storeProposal(ctx context.Context, userID uuid.UUID, 
 	if _, err := validateParams(p.Type, p.Params); err != nil {
 		return PendingAction{}, err
 	}
-	return repository.NewAssistantRepository(s.db).StoreProposal(ctx, userID, p.Type, p.Params, truncate(p.Summary, 500))
+	if _, err := actionRecipient(ctx, repo, userID, p.Type); err != nil {
+		return PendingAction{}, err
+	}
+	return repo.StoreProposal(ctx, userID, p.Type, p.Params, truncate(p.Summary, 500))
 }
 
 // ---------------------------------------------------------------- history and feedback

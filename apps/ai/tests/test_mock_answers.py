@@ -82,3 +82,35 @@ def test_mentor_and_teamlead_get_their_team():
 def test_unknown_question_falls_back_to_keyword_rules():
     events = stream(request("Можно ли привести собаку в офис?"))
     assert any(isinstance(e, ToolCall) and e.name == "propose_mentor_question" for e in events)
+
+
+def test_task_help_respects_review_progress():
+    for checklist in ("common", "professional"):
+        task = {**TASKS[0], "checklist": checklist}
+        for status, label in (("returned", "на доработку"), ("on_review", "на проверке"), ("completed", "выполнена")):
+            task["status"] = status
+            task["review_comment"] = "Добавь графики" if status == "returned" else None
+            events = stream(request("Помоги с задачей «Собрать бейзлайн»: с чего начать?", tasks=[task]))
+            text = "".join(e.text for e in events if isinstance(e, TextDelta))
+            assert label in text
+            assert not any(isinstance(e, ToolCall) for e in events)
+            if status == "returned":
+                assert "Добавь графики" in text and "отправь" in text
+            else:
+                assert "отправь" not in text and "Начни" not in text
+
+
+def test_approval_total_is_not_limited_to_context_preview():
+    rows = [{"intern": "Иван", "number": f"ABS-{i}", "type": "leave_request", "status": "pending_approval"}
+            for i in range(20)]
+    ctx = dict(role="teamlead", my_interns=[], pending_approvals=rows, pending_approvals_total=21)
+    text = mock_answers.answer(request("Какие заявки ждут моего согласования?", **ctx))
+    assert "согласования: 21" in text and "Показано: 20" in text
+    assert "заявки (21)" in mock_answers.answer(request("Как дела у моей команды?", **ctx))
+
+
+def test_empty_queue_is_distinct_from_personal_requests():
+    ctx = dict(role="teamlead", pending_approvals_total=0, open_requests=REQUESTS)
+    assert "согласования, нет" in mock_answers.answer(request("Какие заявки ждут моего согласования?", **ctx))
+    assert "ABS-000003" in mock_answers.answer(request("Что с моей заявкой?", **ctx))
+    assert "оформи" not in mock_answers.answer(request("Что с моей заявкой?", allowed_actions=[]))

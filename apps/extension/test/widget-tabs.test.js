@@ -1,6 +1,8 @@
 // buddy/widget.js, full mode tabs: Чат, Вопросы наставнику, Заявки, Заметки, Календарь.
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, mock, test } from 'node:test';
+import { createGateway } from '../lib/gateway.js';
+import { userToken, fakeFetch, jsonResponse } from './helpers.js';
 import { flush } from './dom.js';
 import { mountWidget, page, submit, tick } from './widget-harness.js';
 
@@ -75,7 +77,7 @@ test('notes: empty list, create, select, edit, errors', async () => {
   title.value = 'Пароли'; text.value = 'спросить у админа';
   save.click();
   await flush();
-  assert.deepEqual(w.calls.filter(c => c.op === 'note-save').at(-1), {op: 'note-save', id: undefined, title: 'Пароли', content: 'спросить у админа'});
+  assert.deepEqual(w.calls.filter(c => c.op === 'note-save').at(-1), {op: 'note-save', userId: 'u1', id: undefined, title: 'Пароли', content: 'спросить у админа'});
   assert.equal(status.textContent, 'Сохранено');
   const items = w.$$('.notes .items .item');
   assert.deepEqual(items.map(b => b.querySelector('b').textContent), ['Пароли', 'Без названия']);
@@ -159,7 +161,9 @@ test('requests: list with statuses and portal links; the form switches fields, v
   submit(form);
   assert.equal(w.$('.r-status').textContent, 'Отправляю…');
   await flush();
-  assert.deepEqual(w.calls.at(-1), {op: 'request-create', type: 'access_request', params: {system: 'jira', resource: 'billing', access_level: 'read', justification: 'дежурство'}});
+  const {idempotencyKey, ...access} = w.calls.at(-1);
+  assert.match(idempotencyKey, /^[a-z0-9-]{8,128}$/i);
+  assert.deepEqual(access, {op: 'request-create', userId: 'u1', type: 'access_request', params: {system: 'jira', resource: 'billing', access_level: 'read', justification: 'дежурство'}});
   assert.equal(w.$('.r-status').textContent, 'Нет прав');
   submit(form);
   await flush();
@@ -169,7 +173,7 @@ test('requests: list with statuses and portal links; the form switches fields, v
   submit(form);
   await flush();
   assert.equal(form.hidden, true);
-  assert.equal(w.$('.r-list .notice').textContent, 'Заявка REQ-9 создана, статус: на согласовании.');
+  assert.equal(w.$('.r-list .notice').textContent, 'Заявка REQ-9 на согласовании.');
   assert.match(w.$('.r-list').textContent, /Заявок пока нет/);
   await tick(8000);
   assert.equal(w.$('.r-list .notice'), null, 'the notice goes away');
@@ -183,7 +187,7 @@ test('requests: list with statuses and portal links; the form switches fields, v
   assert.equal(leave.type, 'leave_request');
   assert.equal(leave.params.kind, 'day_off');
   assert.equal(leave.params.date_to, leave.params.date_from);
-  assert.equal(w.$('.r-list .notice').textContent, 'Заявка REQ-10 создана, статус: custom.');
+  assert.equal(w.$('.r-list .notice').textContent, 'Заявка REQ-10 custom.');
 
   w.$('.r-new').click();
   w.$('.r-cancel').click();
@@ -196,6 +200,49 @@ test('requests: list with statuses and portal links; the form switches fields, v
   await tab(w, 'reqs');
   assert.equal(w.$('.r-list .err').textContent, 'Не удалось загрузить заявки.');
 });
+
+for (const site of [false, true]) {
+  test((site ? 'site' : 'extension') + ' reviews a mentor change and confirms the displayed recipient only', async () => {
+    const original = {id: 'q1', question: 'Где памятка?', context: 'Вопрос о VPN', status: 'open'};
+    const first = {...original, redirect_buddy_id: 'b1', redirect_buddy_name: 'Ирина'};
+    const next = {...original, redirect_buddy_id: 'b2', redirect_buddy_name: 'Антон'};
+    const fetchImpl = fakeFetch(
+      jsonResponse([first, {...first, id: 'q2', status: 'answered'}, {...original, id: 'q3'}]),
+      jsonResponse({}, 409), jsonResponse([next]), jsonResponse({ok: true}), jsonResponse([original]),
+    );
+    const baseUrl = site ? '' : 'https://api.example.test';
+    const gateway = createGateway({baseUrl, auth: {token: async () => userToken('u1')}, fetchImpl});
+    const w = await full({questions: gateway.call, 'question-redirect': gateway.call},
+      {features: {pageContext: !site, requests: !site, login: !site}});
+    await tab(w, 'ask');
+    assert.equal(w.$$('.q-review').length, 1);
+    w.$('.q-review').click();
+    const preview = w.$('.q-preview');
+    for (const text of [first.question, first.context, first.redirect_buddy_name]) assert.ok(preview.textContent.includes(text));
+    w.$('.q-cancel').click();
+    assert.equal(w.$('.q-preview'), null);
+    assert.equal(fetchImpl.calls.length, 1);
+
+    w.$('.q-review').click();
+    const confirm = w.$('.q-confirm');
+    confirm.click();
+    confirm.click();
+    await flush();
+    assert.equal(fetchImpl.calls[1].url, baseUrl + '/api/questions/q1/redirect');
+    assert.equal(fetchImpl.calls[1].init.method, 'POST');
+    assert.deepEqual(fetchImpl.calls[1].body, {buddy_id: 'b1'});
+    assert.match(w.$('.q-status').textContent, /изменил/);
+    assert.equal(fetchImpl.calls.length, 3);
+    assert.equal(w.$('.q-confirm'), null);
+    w.$('.q-review').click();
+    assert.match(w.$('.q-preview').textContent, /Антон/);
+    w.$('.q-confirm').click();
+    await flush();
+    assert.deepEqual(fetchImpl.calls[3].body, {buddy_id: 'b2'});
+    assert.equal(w.$('.q-review'), null);
+    assert.match(w.$('.q-status').textContent, /передан/);
+  });
+}
 
 test('questions to the mentor: list with answers, empty question, send, errors', async () => {
   let list = [];
@@ -220,7 +267,7 @@ test('questions to the mentor: list with answers, empty question, send, errors',
   assert.equal(status.textContent, 'Слишком длинно');
   submit(form);
   await flush();
-  assert.deepEqual(w.calls.filter(c => c.op === 'question-create').at(-1), {op: 'question-create', question: 'Кто ревьюит?'});
+  assert.deepEqual(w.calls.filter(c => c.op === 'question-create').at(-1), {op: 'question-create', userId: 'u1', question: 'Кто ревьюит?'});
   assert.equal(status.textContent, 'Вопрос передан наставнику.');
   assert.equal(form.question.value, '');
   const rows = w.$$('.q-list .req');
@@ -286,3 +333,101 @@ test('calendar: upcoming first, then the past; adding an event', async () => {
   await tab(w, 'cal');
   assert.equal(w.$('.e-list .err').textContent, 'Не удалось загрузить календарь.');
 });
+
+test('missing recipients prevent submission without hiding request and question history', async () => {
+  const w = await full({
+    session: {authenticated: true, user: {id: 'staff', canRequest: false, canAsk: false}},
+    'requests-list': {requests: [{number: 'SD-1', type: 'corporate_access', status: 'approved'}]},
+    questions: {questions: [{question: 'Старый вопрос', status: 'open'}]},
+  });
+  await tab(w, 'reqs');
+  assert.match(w.$('.r-list').textContent, /SD-1/);
+  assert.match(w.$('.reqs').textContent, /не назначен руководитель/i);
+  assert.equal(w.$('.r-new').disabled, true);
+  await tab(w, 'ask');
+  assert.match(w.$('.q-list').textContent, /Старый вопрос/);
+  assert.match(w.$('.ask').textContent, /не назначен наставник/i);
+  assert.equal(w.$('.q-form [type=submit]').disabled, true);
+  w.$('.q-form').question.value = 'Куда?';
+  submit(w.$('.q-form'));
+  assert.ok(!w.ops().includes('question-create'));
+});
+
+test('manual retry keeps fields and key, new identical request gets its own key', async () => {
+  const calls = [];
+  const w = await full({'requests-list': {requests: []}, 'request-create': msg => {
+    calls.push(msg);
+    if (calls.length === 1) throw new TypeError('lost');
+    return calls.length === 2
+      ? {request: {number: 'ABS-1', status: 'rejected', decision_comment: 'Перенеси на среду'}}
+      : {request: {number: 'ABS-2', status: 'pending_approval'}};
+  }});
+  await tab(w, 'reqs');
+  const form = w.$('.r-form');
+  w.$('.r-new').click();
+  form.comment.value = 'Отгул';
+  submit(form);
+  submit(form);
+  await flush();
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].idempotencyKey, /^[a-z0-9-]{8,128}$/i);
+  assert.equal(form.comment.value, 'Отгул');
+  assert.match(w.$('.r-status').textContent, /повторите/i);
+  submit(form);
+  await flush();
+  assert.deepEqual(calls[1], calls[0]);
+  const notice = w.$('.r-list .notice');
+  assert.match(notice.textContent, /ABS-1 отклонена.*Перенеси на среду/);
+  assert.equal(notice.dataset.tone, 'error');
+  w.$('.r-new').click();
+  form.comment.value = 'Отгул';
+  submit(form);
+  await flush();
+  assert.deepEqual(calls[2].params, calls[0].params);
+  assert.notEqual(calls[2].idempotencyKey, calls[0].idempotencyKey);
+});
+
+test('partial history marks stale statuses and never links them to a portal', async () => {
+  const w = await full({'requests-list': {
+    requests: [{number: 'SD-1', status: 'pending_approval', stale: true}],
+    warning: 'История неполная. Не удалось обновить заявки SD.',
+  }}, {portalUrl: () => 'https://portal/'});
+  await tab(w, 'reqs');
+  assert.match(w.$('.r-list').textContent, /История неполная/);
+  assert.match(w.$('.req').textContent, /Последний известный статус/);
+  assert.equal(w.$('.r-list a'), null);
+  w.handlers.requests = ({includeList}) => includeList && {
+    requests: [{number: 'SD-1', status: 'approved', type: 'corporate_access'}],
+  };
+  await tick(20000);
+  assert.doesNotMatch(w.$('.r-list').textContent, /неполная|Последний известный/);
+  assert.match(w.$('.req').textContent, /согласована/);
+});
+
+for (const [panel, op, reply] of [
+  ['notes', 'notes', {notes: [{title: 'private-A'}]}],
+  ['cal', 'events', {events: [{title: 'private-A', starts_at: '2030-01-01', ends_at: '2030-01-02'}]}],
+  ['notes', 'note-save', {error: 'private-A'}],
+  ['cal', 'event-create', {error: 'private-A'}],
+  ['reqs', 'request-create', {request: {number: 'private-A'}}],
+  ['reqs', 'requests-list', {requests: []}],
+]) {
+  test('account change discards delayed ' + op, async () => {
+    let finish;
+    const w = await full({'requests-list': {requests: []}, 'request-create': {request: {number: 'private-A'}}});
+    await tab(w, panel);
+    w.handlers[op] = () => new Promise(resolve => { finish = resolve; });
+    if (panel === 'reqs') { w.$('.r-new').click(); submit(w.$('.r-form')); }
+    else if (op === 'note-save') w.$('.n-save').click();
+    else if (op === 'event-create') submit(w.$('.e-form'));
+    else await tab(w, panel);
+    await flush();
+    w.handlers.session = {authenticated: true, user: {id: 'u2', canRequest: true}};
+    w.handlers[op] = {notes: [], events: [], requests: []};
+    await w.api.refresh();
+    await tab(w, panel);
+    finish(reply);
+    await flush();
+    assert.doesNotMatch(w.$$('.notes,.cal,.reqs').map(n => n.textContent).join(''), /private-A/);
+  });
+}

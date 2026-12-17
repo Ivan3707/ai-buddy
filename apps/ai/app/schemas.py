@@ -151,6 +151,7 @@ class UserContext(BaseModel):
     allowed_actions: list[ActionType]
     my_interns: list[TeamIntern] | None = Field(default=None, max_length=30)
     open_mentor_questions: list[OpenQuestion] | None = Field(default=None, max_length=20)
+    pending_approvals_total: int | None = Field(default=None, ge=0)
     pending_approvals: list[PendingApproval] | None = Field(default=None, max_length=20)
 
 

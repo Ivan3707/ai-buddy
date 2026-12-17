@@ -22,7 +22,7 @@ import (
 
 type countingTicker struct{ calls atomic.Int32 }
 
-func (c *countingTicker) Tick(context.Context) error { c.calls.Add(1); return nil }
+func (c *countingTicker) TickTeam(context.Context, uuid.UUID) error { c.calls.Add(1); return nil }
 
 func TestAdminRoutesWithPostgres(t *testing.T) {
 	db := openAssistantDB(t)
@@ -34,15 +34,18 @@ func TestAdminRoutesWithPostgres(t *testing.T) {
 	lead := &model.User{ID: uuid.New(), Email: "adm-lead-" + uuid.NewString() + "@t.test", Role: model.RoleTeamlead, FirstName: str("Ирина"), LastName: str("Руководова")}
 	buddy := &model.User{ID: uuid.New(), Email: "adm-buddy-" + uuid.NewString() + "@t.test", Role: model.RoleBuddy}
 	intern := &model.User{ID: uuid.New(), Email: "adm-intern-" + uuid.NewString() + "@t.test", Role: model.RoleIntern, Profession: &be}
-	users := mapUsers{lead.ID: lead, buddy.ID: buddy, intern.ID: intern}
+	other := &model.User{ID: uuid.New(), Email: uuid.NewString() + "@t.test", Role: model.RoleTeamlead}
+	otherBuddy := &model.User{ID: uuid.New(), Email: uuid.NewString() + "@t.test", Role: model.RoleBuddy}
+	otherIntern := &model.User{ID: uuid.New(), Email: uuid.NewString() + "@t.test", Role: model.RoleIntern, Profession: &be}
+	users := mapUsers{otherBuddy.ID: otherBuddy, otherIntern.ID: otherIntern, other.ID: other, lead.ID: lead, buddy.ID: buddy, intern.ID: intern}
 	checklistID := uuid.New()
 	t.Cleanup(func() {
 		bg := context.Background()
 		_, _ = db.ExecContext(bg, `DELETE FROM user_checklist_progress WHERE user_id = $1`, intern.ID)
 		_, _ = db.ExecContext(bg, `DELETE FROM checklists WHERE id = $1`, checklistID)
-		_, _ = db.ExecContext(bg, `DELETE FROM users WHERE id = ANY($1)`, []uuid.UUID{intern.ID, buddy.ID, lead.ID})
+		_, _ = db.ExecContext(bg, `DELETE FROM users WHERE id = ANY($1)`, []uuid.UUID{intern.ID, buddy.ID, lead.ID, other.ID, otherIntern.ID, otherBuddy.ID})
 	})
-	for _, u := range []*model.User{lead, buddy, intern} {
+	for _, u := range []*model.User{lead, buddy, intern, other, otherBuddy, otherIntern} {
 		var prof any
 		if u.Profession != nil {
 			prof = string(*u.Profession)
@@ -53,6 +56,14 @@ func TestAdminRoutesWithPostgres(t *testing.T) {
 		}
 	}
 	if _, err := db.ExecContext(ctx, `UPDATE users SET buddy_id=$2, teamlead_id=$3 WHERE id=$1`, intern.ID, buddy.ID, lead.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("UPDATE users SET buddy_id=$2,teamlead_id=$3 WHERE id=$1", otherIntern.ID, otherBuddy.ID, other.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`WITH c AS (INSERT INTO chat_conversations(user_id) VALUES ($1) RETURNING id)
+ INSERT INTO chat_messages(conversation_id,role,content,feedback,feedback_comment)
+ SELECT id,'assistant','PRIVATE','down','PRIVATE COMMENT' FROM c`, intern.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.ExecContext(ctx, `INSERT INTO auth_sessions (user_id, token_hash, expires_at) VALUES ($1, $2, now() + interval '1 day'), ($1, $3, now() + interval '1 day')`,
@@ -90,6 +101,10 @@ func TestAdminRoutesWithPostgres(t *testing.T) {
 		case "GET /v1/kb/lint":
 			_, _ = w.Write([]byte(`{"issues":[{"kind":"stale","doc_ids":["a"],"detail":"old"}]}`))
 		case "POST /v1/analytics/gaps":
+			body, _ := io.ReadAll(r.Body)
+			if strings.Contains(string(body), "PRIVATE") {
+				t.Error("private correspondence passed to analytics")
+			}
 			_, _ = w.Write([]byte(`{"total_questions":0,"clusters":[]}`))
 		case "POST /v1/kb/reload":
 			_, _ = w.Write([]byte(`{"documents":3,"chunks":9,"source":"markdown"}`))
@@ -106,6 +121,7 @@ func TestAdminRoutesWithPostgres(t *testing.T) {
 	}
 	ticker := &countingTicker{}
 	mux := http.NewServeMux()
+	handler.Dependencies{Team: service.NewUserService(db)}.RegisterTeamRoutes(mux, middleware.Authenticate(jwtService, users))
 	handler.RegisterAdminRoutes(mux, middleware.Authenticate(jwtService, users), service.NewAdminService(db, aiServer.URL, ticker))
 	api := httptest.NewServer(mux)
 	defer api.Close()
@@ -145,6 +161,42 @@ func TestAdminRoutesWithPostgres(t *testing.T) {
 		t.Fatal("worker ticked for a non-teamlead")
 	}
 
+	if status, body := call(other, "GET", "/api/staff/buddies"); status != 200 || strings.Contains(string(body), buddy.Email) || !strings.Contains(string(body), otherBuddy.Email) {
+		t.Error("foreign buddy")
+	}
+	if status, body := call(buddy, "GET", "/api/staff/teamleads"); status != 200 || !strings.Contains(string(body), lead.Email) || strings.Contains(string(body), other.Email) {
+		t.Error("wrong teamlead list")
+	}
+	for _, path := range []string{"onboarding", "complete-checklists"} {
+		if status, _ := call(other, "POST", "/api/admin/accounts/"+intern.ID.String()+"/"+path); status != 404 {
+			t.Errorf("foreign %s: %d", path, status)
+		}
+	}
+	if status, body := call(other, "GET", "/api/admin/accounts"); status != 200 || strings.Contains(string(body), intern.Email) || !strings.Contains(string(body), otherIntern.Email) {
+		t.Error("account outside team")
+	}
+	if _, err := db.Exec("UPDATE users SET active=false WHERE id=$1", otherIntern.ID); err != nil {
+		t.Fatal(err)
+	}
+	if status, body := call(other, "GET", "/api/admin/accounts"); status != 200 || strings.Contains(string(body), otherBuddy.Email) || strings.Contains(string(body), otherIntern.Email) {
+		t.Error("inactive assignment exposes staff account")
+	}
+	if _, err := db.Exec("UPDATE users SET active=true WHERE id=$1", otherIntern.ID); err != nil {
+		t.Fatal(err)
+	}
+	if status, body := call(other, "GET", "/api/admin/system"); status != 200 || !strings.Contains(string(body), `"intern":1`) {
+		t.Error("counter outside team")
+	}
+	if _, err := db.Exec(`INSERT INTO mentor_questions(intern_id,buddy_id,question) VALUES ($1,$2,'PRIVATE')`, intern.ID, buddy.ID); err != nil {
+		t.Fatal(err)
+	}
+	for actor, want := range map[*model.User]int{lead: 1, other: 0} {
+		status, body := call(actor, "GET", "/api/admin/feedback")
+		var out service.AnswerFeedback
+		if status != 200 || json.Unmarshal(body, &out) != nil || out.Down != want || len(out.Items) != 0 || strings.Contains(string(body), "PRIVATE") {
+			t.Error("wrong feedback scope")
+		}
+	}
 	code, raw := call(lead, "GET", "/api/admin/accounts")
 	if code != 200 {
 		t.Fatalf("accounts: %d %s", code, raw)

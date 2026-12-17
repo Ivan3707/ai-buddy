@@ -21,45 +21,40 @@ import (
 // service, system health, notification catalog and a manual hint-worker tick. Nothing here returns password hashes,
 // tokens or chat texts.
 
-// HintTicker is what the admin panel needs from the hint worker (HintService.Tick).
+// HintTicker is what the admin panel needs from the hint worker (HintService.TickTeam).
 type HintTicker interface {
-	Tick(context.Context) error
+	TickTeam(context.Context, uuid.UUID) error
 }
 
 type AdminService struct {
-	// OpenForAll lets every signed-in role into the admin panel (demo recording). Off by default: RBAC stays with the backend.
-	OpenForAll bool
-	db         *sql.DB
-	aiURL      string
-	client     *http.Client
-	ticker     HintTicker
+	db     *sql.DB
+	aiURL  string
+	client *http.Client
+	ticker HintTicker
 }
 
 func NewAdminService(db *sql.DB, aiURL string, ticker HintTicker) *AdminService {
 	return &AdminService{db: db, aiURL: strings.TrimRight(aiURL, "/"), client: &http.Client{Timeout: 2 * time.Minute}, ticker: ticker}
 }
 
-// IsOpenForAll reports the demo flag for the handler, which only sees the service through an interface.
-func (s *AdminService) IsOpenForAll() bool { return s.OpenForAll }
-
 type AdminAccount = model.AdminAccount
 type AnswerFeedbackItem = model.AnswerFeedbackItem
 type AnswerFeedback = model.AnswerFeedback
 
-// AnswerFeedback counts thumbs under bot answers and lists the comments left under thumbs-down. It is a product-quality
+// AnswerFeedback counts thumbs under bot answers without exposing private messages or comments. It is a product-quality
 // signal for the admin panel; the mentor desk does not show it.
-func (s *AdminService) AnswerFeedback(ctx context.Context) (AnswerFeedback, error) {
-	return repository.NewAdminRepository(s.db).AnswerFeedback(ctx)
+func (s *AdminService) AnswerFeedback(ctx context.Context, lead uuid.UUID) (AnswerFeedback, error) {
+	return repository.NewAdminRepository(s.db, lead).AnswerFeedback(ctx)
 }
 
 // RestartOnboarding makes the intern's next login a "first" one again (last_login_at = NULL), so the welcome tour starts.
 // Returns sql.ErrNoRows when there is no such intern. Staff accounts have no tour.
-func (s *AdminService) RestartOnboarding(ctx context.Context, userID string) error {
-	return repository.NewAdminRepository(s.db).RestartOnboarding(ctx, userID)
+func (s *AdminService) RestartOnboarding(ctx context.Context, lead uuid.UUID, userID string) error {
+	return repository.NewAdminRepository(s.db, lead).RestartOnboarding(ctx, userID)
 }
 
-func (s *AdminService) Accounts(ctx context.Context) ([]AdminAccount, error) {
-	return repository.NewAdminRepository(s.db).Accounts(ctx)
+func (s *AdminService) Accounts(ctx context.Context, lead uuid.UUID) ([]AdminAccount, error) {
+	return repository.NewAdminRepository(s.db, lead).Accounts(ctx)
 }
 
 func (s *AdminService) aiCall(ctx context.Context, method, path string) (json.RawMessage, error) {
@@ -85,28 +80,9 @@ func (s *AdminService) KBLint(ctx context.Context) (json.RawMessage, error) {
 	return s.aiCall(ctx, http.MethodGet, "/v1/kb/lint")
 }
 
-// KBGaps clusters the questions the bot had to escalate (all of them): topics the knowledge base does not cover.
-func (s *AdminService) KBGaps(ctx context.Context) (json.RawMessage, error) {
-	items, err := repository.NewAdminRepository(s.db).GapQuestions(ctx)
-	if err != nil {
-		return nil, err
-	}
-	payload, _ := json.Marshal(map[string]any{"questions": items})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.aiURL+"/v1/analytics/gaps", bytes.NewReader(payload))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := s.client.Do(req)
-	if err != nil {
-		return nil, ErrAIUnavailable
-	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil || resp.StatusCode != http.StatusOK || !json.Valid(raw) {
-		return nil, ErrAIUnavailable
-	}
-	return raw, nil
+// Personal correspondence cannot be used to populate the teamlead's analytics.
+func (s *AdminService) KBGaps(context.Context) (json.RawMessage, error) {
+	return json.RawMessage(`{"total_questions":0,"clusters":[],"unavailable_reason":"private_questions"}`), nil
 }
 
 func (s *AdminService) LLM(ctx context.Context) (json.RawMessage, error) {
@@ -137,11 +113,11 @@ type AdminSystem struct {
 
 type AdminCounters = model.AdminCounters
 
-func (s *AdminService) hintCounts(ctx context.Context) (map[string]int, error) {
-	return repository.NewAdminRepository(s.db).HintCounts(ctx)
+func (s *AdminService) hintCounts(ctx context.Context, lead uuid.UUID) (map[string]int, error) {
+	return repository.NewAdminRepository(s.db, lead).HintCounts(ctx)
 }
 
-func (s *AdminService) System(ctx context.Context) AdminSystem {
+func (s *AdminService) System(ctx context.Context, lead uuid.UUID) AdminSystem {
 	sys := AdminSystem{Checks: []AdminCheck{}, Hints: map[string]int{}}
 	timed := func(id, title string, fn func() (string, error)) {
 		start := time.Now()
@@ -153,7 +129,7 @@ func (s *AdminService) System(ctx context.Context) AdminSystem {
 		sys.Checks = append(sys.Checks, c)
 	}
 	timed("database", "База данных", func() (string, error) {
-		if err := repository.NewAdminRepository(s.db).Ping(ctx); err != nil {
+		if err := repository.NewAdminRepository(s.db, lead).Ping(ctx); err != nil {
 			return "PostgreSQL не отвечает", err
 		}
 		return "PostgreSQL отвечает", nil
@@ -181,7 +157,7 @@ func (s *AdminService) System(ctx context.Context) AdminSystem {
 		return itoa(k.Documents) + " документов, " + itoa(k.Chunks) + " фрагментов", nil
 	})
 	timed("hint_worker", "Воркер подсказок", func() (string, error) {
-		counts, err := s.hintCounts(ctx)
+		counts, err := s.hintCounts(ctx, lead)
 		sys.Hints = counts
 		if err != nil {
 			return "Не удалось прочитать очередь подсказок", err
@@ -190,7 +166,7 @@ func (s *AdminService) System(ctx context.Context) AdminSystem {
 			", непрочитано: " + itoa(counts["unread"]), nil
 	})
 
-	sys.Counters, _ = repository.NewAdminRepository(s.db).Counters(ctx)
+	sys.Counters, _ = repository.NewAdminRepository(s.db, lead).Counters(ctx)
 	return sys
 }
 
@@ -256,20 +232,20 @@ func notificationCatalog() []NotificationInfo {
 	}
 }
 
-func (s *AdminService) overdueCount(ctx context.Context) int {
-	counts, _ := repository.NewAdminRepository(s.db).NotificationCounts(ctx)
+func (s *AdminService) overdueCount(ctx context.Context, lead uuid.UUID) int {
+	counts, _ := repository.NewAdminRepository(s.db, lead).NotificationCounts(ctx)
 	return counts.Overdue
 }
 
-func (s *AdminService) Notifications(ctx context.Context) []NotificationInfo {
+func (s *AdminService) Notifications(ctx context.Context, lead uuid.UUID) []NotificationInfo {
 	items := notificationCatalog()
-	hints, _ := s.hintCounts(ctx)
-	counts, _ := repository.NewAdminRepository(s.db).NotificationCounts(ctx)
+	hints, _ := s.hintCounts(ctx, lead)
+	counts, _ := repository.NewAdminRepository(s.db, lead).NotificationCounts(ctx)
 	open, pending := counts.OpenQuestions, counts.PendingRequests
 	for i := range items {
 		switch items[i].ID {
 		case "stuck_task":
-			items[i].Live = []LiveNumber{{"Просроченных активных задач сейчас", s.overdueCount(ctx)},
+			items[i].Live = []LiveNumber{{"Просроченных активных задач сейчас", s.overdueCount(ctx, lead)},
 				{"Подсказок в очереди", hints["pending"] + hints["processing"]}, {"Готовых подсказок", hints["ready"]},
 				{"Непрочитанных подсказок", hints["unread"]}}
 		case "request_status":
@@ -308,25 +284,25 @@ func truncateRunes(s string, n int) string {
 }
 
 // CheckStuckTask runs the real hint worker tick now and reports what the worker saw and did.
-func (s *AdminService) CheckStuckTask(ctx context.Context) (StuckCheck, error) {
+func (s *AdminService) CheckStuckTask(ctx context.Context, lead uuid.UUID) (StuckCheck, error) {
 	res := StuckCheck{Tasks: []StuckTask{}}
-	before, err := s.hintCounts(ctx)
+	before, err := s.hintCounts(ctx, lead)
 	if err != nil {
 		return res, err
 	}
 	res.PendingBefore, res.ReadyBefore = before["pending"]+before["processing"], before["ready"]
 	if s.ticker != nil {
-		if err := s.ticker.Tick(ctx); err != nil {
+		if err := s.ticker.TickTeam(ctx, lead); err != nil {
 			res.Error = "Тик воркера завершился ошибкой"
 		}
 	}
-	after, err := s.hintCounts(ctx)
+	after, err := s.hintCounts(ctx, lead)
 	if err != nil {
 		return res, err
 	}
 	res.PendingAfter, res.ReadyAfter = after["pending"]+after["processing"], after["ready"]
-	res.OverdueTasks = s.overdueCount(ctx)
-	rows, err := repository.NewAdminRepository(s.db).StuckTasks(ctx)
+	res.OverdueTasks = s.overdueCount(ctx, lead)
+	rows, err := repository.NewAdminRepository(s.db, lead).StuckTasks(ctx)
 	if err != nil {
 		return res, err
 	}
@@ -358,7 +334,7 @@ func (s *AdminService) CompleteChecklists(ctx context.Context, actorID, internID
 		if err != nil {
 			return err
 		}
-		if user.Role != model.RoleIntern {
+		if user.Role != model.RoleIntern || user.TeamleadID == nil || *user.TeamleadID != actorID {
 			return repository.ErrNotFound
 		}
 		res, err := repository.NewInternChecklistRepository(tx).CompleteAll(ctx, internID, actorID)

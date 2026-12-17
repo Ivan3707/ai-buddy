@@ -14,6 +14,7 @@ type HRIdentity struct {
 	Role               model.UserRole
 }
 type HRProfile struct {
+	Active                                                  *bool
 	ID                                                      uuid.UUID
 	CorporateID, Email, PasswordHash                        string
 	Role                                                    model.UserRole
@@ -54,6 +55,9 @@ func (r *HRSyncRepository) Create(ctx context.Context, p HRProfile) error {
 	return e
 }
 func (r *HRSyncRepository) Update(ctx context.Context, p HRProfile) error {
-	_, e := r.db.ExecContext(ctx, `UPDATE users SET corporate_id=$2,email=$3,role=$4,profession=$5,department=$6,team=$7,buddy_id=$8,teamlead_id=$9,first_name=COALESCE($10,first_name),last_name=COALESCE($11,last_name),telegram_username=COALESCE($12,telegram_username),birth_date=COALESCE($13::date,birth_date),employed_since=COALESCE($14::date,employed_since)WHERE id=$1`, p.ID, p.CorporateID, strings.ToLower(p.Email), p.Role, p.Profession, p.Department, p.Team, p.BuddyID, p.TeamleadID, p.FirstName, p.LastName, p.Telegram, p.BirthDate, p.EmployedSince)
+	_, e := r.db.ExecContext(ctx, `UPDATE users SET corporate_id=$2,email=$3,role=$4,profession=$5,department=$6,team=$7,buddy_id=$8,teamlead_id=$9,first_name=COALESCE($10,first_name),last_name=COALESCE($11,last_name),telegram_username=COALESCE($12,telegram_username),birth_date=COALESCE($13::date,birth_date),employed_since=COALESCE($14::date,employed_since),active=COALESCE($15,active) WHERE id=$1`, p.ID, p.CorporateID, strings.ToLower(p.Email), p.Role, p.Profession, p.Department, p.Team, p.BuddyID, p.TeamleadID, p.FirstName, p.LastName, p.Telegram, p.BirthDate, p.EmployedSince, p.Active)
+	if e == nil && p.Active != nil && !*p.Active {
+		_, e = r.db.ExecContext(ctx, `UPDATE auth_sessions SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL`, p.ID)
+	}
 	return e
 }

@@ -47,7 +47,7 @@ func TestHintRoutesWithRepositoryEnforceOwnerAndReadState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	router := handler.NewRouter("", handler.Dependencies{Users: repository.NewUserRepository(db), JWT: jwt, Hints: service.NewHintService(repository.NewHintRepository(db), "http://unused.invalid")})
+	router := handler.NewRouter("", handler.Dependencies{Users: repository.NewUserRepository(db), JWT: jwt, Hints: service.NewHintService(repository.NewHintRepository(db))})
 	ownerToken, foreignToken := p0Token(t, jwt, owner), p0Token(t, jwt, foreign)
 	var owned, hidden []repository.Hint
 	p0Call(t, router, http.MethodGet, "/api/hints", ownerToken, nil, 200, &owned)
@@ -64,6 +64,29 @@ func TestHintRoutesWithRepositoryEnforceOwnerAndReadState(t *testing.T) {
 	p0Call(t, router, http.MethodGet, path, foreignToken, nil, 404, nil)
 	readPath := "/api/hints/" + hintID.String() + "/read"
 	p0Call(t, router, http.MethodPost, readPath, foreignToken, nil, 404, nil)
+	for _, state := range []string{"hidden", "completed", "verified"} {
+		t.Run(state, func(t *testing.T) {
+			status := state
+			if state == "hidden" {
+				status = "active"
+			}
+			if _, err := db.ExecContext(ctx, `UPDATE user_checklist_progress SET status=$2::text,
+				hidden_at=CASE WHEN $2='active' THEN now() END,
+				completed_at=CASE WHEN $2<>'active' THEN now() END WHERE id=$1`, progressID, status); err != nil {
+				t.Fatal(err)
+			}
+			var stale []repository.Hint
+			p0Call(t, router, http.MethodGet, "/api/hints", ownerToken, nil, 200, &stale)
+			if len(stale) != 0 {
+				t.Errorf("stale reminders: %+v", stale)
+			}
+			p0Call(t, router, http.MethodGet, path, ownerToken, nil, 404, nil)
+			p0Call(t, router, http.MethodPost, readPath, ownerToken, nil, 404, nil)
+		})
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE user_checklist_progress SET status='active', hidden_at=NULL, completed_at=NULL WHERE id=$1`, progressID); err != nil {
+		t.Fatal(err)
+	}
 	p0Call(t, router, http.MethodPost, readPath, ownerToken, nil, 204, nil)
 	p0Call(t, router, http.MethodGet, path, ownerToken, nil, 200, &detail)
 	if detail.ReadAt == nil {

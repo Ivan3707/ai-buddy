@@ -14,9 +14,11 @@ import (
 // Chat texts are never logged: only ids, statuses and latencies.
 
 var (
+	ErrNoRecipient       = errors.New("no assigned recipient")
 	ErrActionCancelled   = errors.New("action cancelled")
 	ErrActionExecuted    = errors.New("already executed")
 	ErrActionInvalid     = errors.New("invalid action params")
+	ErrAIBudget          = errors.New("Лимит генерации исчерпан. Можно написать ответ вручную.")
 	ErrAIUnavailable     = errors.New("AI unavailable")
 	ErrNotBuddy          = errors.New("not a buddy")
 	ErrNotTeamlead       = errors.New("not a teamlead")
@@ -28,14 +30,14 @@ var (
 const (
 	historyTurns    = 20
 	maxContextTasks = 30
-	minutesPerReply = 5 // mentor minutes a resolved question saves (assumption shown in metrics)
 )
 
 type AssistantService struct {
-	db     *sql.DB
-	aiURL  string
-	stream *http.Client // no overall timeout: the request context bounds the stream
-	short  *http.Client
+	db                   *sql.DB
+	aiURL                string
+	stream               *http.Client // no overall timeout: the request context bounds the stream
+	short                *http.Client
+	markdownDir, wikiURL string
 }
 
 func NewAssistantService(db *sql.DB, aiURL string) *AssistantService {

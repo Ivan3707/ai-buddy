@@ -1,4 +1,5 @@
 ---
+visibility: public
 id: security
 title: Информационная безопасность
 url: https://wiki.demo.local/security/rules

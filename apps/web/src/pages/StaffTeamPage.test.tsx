@@ -96,7 +96,7 @@ describe('Главная: активные задачи и вопросы', () =
   });
 });
 
-const commonList = checklist({ id: 'c', type: 'common', stages: [{ id: 's0', title: 'Знакомство', week_start: 1, week_end: 1, goal: '', expected_result: '', position: 1, items: [item({ title: 'Общая задача', status: 'active' })] }], total_items: 1 });
+const commonList = checklist({ id: 'c', type: 'common', stages: [{ id: 's0', title: 'Знакомство', week_start: 1, week_end: 1, goal: '', expected_result: '', position: 1, items: [item({ title: 'Общая задача', status: 'active', due_at: '2027-01-02T03:04:00Z' })] }], total_items: 1 });
 const both = { ...(progress as object), common: commonList, total_items: 2 } as never;
 
 describe('Команда: история ревью', () => {
@@ -147,6 +147,16 @@ describe('Команда руководителя', () => {
     await waitFor(() => expect(api.createPersonalTask).toHaveBeenCalledWith('', 't', internUser.id, expect.objectContaining({ checklist_type: 'common', position: 2, title: 'Новая' })));
   });
 
+  it('явно снимает срок при очистке поля', async () => {
+    render(<StaffTeamPage user={leadUser} token="t" />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Изменить задачу «Общая задача»' }));
+    const due = screen.getByLabelText('Срок');
+    expect(due).not.toHaveValue('');
+    await userEvent.clear(due);
+    await userEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+    expect(api.updateInternTask).toHaveBeenCalledWith('', 't', internUser.id, commonList.stages[0]!.items[0]!.id, expect.objectContaining({ clear_due_at: true }));
+  });
+
   it('редактирует задачу', async () => {
     api.updateInternTask.mockResolvedValue(undefined);
     render(<StaffTeamPage user={leadUser} token="t" />);
@@ -156,6 +166,9 @@ describe('Команда руководителя', () => {
     await userEvent.type(title, 'Переименована');
     await userEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
     await waitFor(() => expect(api.updateInternTask).toHaveBeenCalledWith('', 't', internUser.id, commonList.stages[0]!.items[0]!.id, expect.objectContaining({ title: 'Переименована' })));
+    const patch = api.updateInternTask.mock.calls[0]![4];
+    expect(patch).not.toHaveProperty('clear_due_at');
+    expect(patch).not.toHaveProperty('due_at');
   });
 
   it('удаляет задачу только после подтверждения; 409 даёт понятное сообщение', async () => {

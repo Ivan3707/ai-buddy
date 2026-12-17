@@ -1,4 +1,5 @@
 ---
+visibility: public
 id: mentor
 title: Наставник и эскалация вопросов
 url: https://wiki.demo.local/onboarding/mentor

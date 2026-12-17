@@ -27,10 +27,10 @@ func (s *UserService) ListAssignedInterns(ctx context.Context, actorID uuid.UUID
 	return repository.NewUserRepository(s.db).ListAssignedInterns(ctx, actorID, role)
 }
 
-func (s *UserService) ListTeamleads(ctx context.Context) ([]model.User, error) {
-	return repository.NewUserRepository(s.db).ListByRole(ctx, model.RoleTeamlead)
+func (s *UserService) ListTeamleads(ctx context.Context, actorID uuid.UUID) ([]model.User, error) {
+	return repository.NewUserRepository(s.db).ListCoSupervisors(ctx, actorID, model.RoleTeamlead)
 }
 
-func (s *UserService) ListBuddies(ctx context.Context) ([]model.User, error) {
-	return repository.NewUserRepository(s.db).ListByRole(ctx, model.RoleBuddy)
+func (s *UserService) ListBuddies(ctx context.Context, actorID uuid.UUID) ([]model.User, error) {
+	return repository.NewUserRepository(s.db).ListCoSupervisors(ctx, actorID, model.RoleBuddy)
 }

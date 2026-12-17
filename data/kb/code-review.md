@@ -1,4 +1,5 @@
 ---
+visibility: public
 id: code-review
 title: Код-ревью
 url: https://wiki.demo.local/process/code-review

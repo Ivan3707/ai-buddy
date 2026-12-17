@@ -109,7 +109,7 @@
               "text/event-stream": {
                 "schema": {
                   "type": "string",
-                  "description": "Server-Sent Events stream. Each event is `event: <type>` + `data: <JSON>` where JSON matches the schema of the same `type`. Order: [meta] status* (delta | status)* [sources] [action] done | error. The stream always ends with exactly one `done` or `error` event."
+                  "description": "Server-Sent Events stream. Each event is `event: <type>` + `data: <JSON>` where JSON matches the schema of the same `type`. Order: [meta] status* (delta | status)* [sources] ([action | form] done | error). Search results may precede a provider error. The stream always ends with exactly one `done` or `error` event."
                 }
               }
             }
@@ -148,7 +148,7 @@
               "text/event-stream": {
                 "schema": {
                   "type": "string",
-                  "description": "Server-Sent Events stream. Each event is `event: <type>` + `data: <JSON>` where JSON matches the schema of the same `type`. Order: [meta] status* (delta | status)* [sources] [action] done | error. The stream always ends with exactly one `done` or `error` event."
+                  "description": "Server-Sent Events stream. Each event is `event: <type>` + `data: <JSON>` where JSON matches the schema of the same `type`. Order: [meta] status* (delta | status)* [sources] ([action | form] done | error). Search results may precede a provider error. The stream always ends with exactly one `done` or `error` event."
                 }
               }
             }
@@ -187,6 +187,24 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/MentorDraft"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Generation budget unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
                 }
               }
             }
@@ -243,7 +261,7 @@
     "/hint": {
       "post": {
         "operationId": "taskHint",
-        "description": "Short practical hint for an intern stuck on a task (backend hint worker). KB-grounded; 502 on LLM failure, then the backend shows its own fallback text.",
+        "description": "Internal on-demand hint. Task timers only offer help locally.",
         "requestBody": {
           "required": true,
           "content": {
@@ -305,6 +323,24 @@
                         "type": "string"
                       },
                       "description": "KB document titles named in the hint"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Generation budget unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
                     }
                   }
                 }
@@ -579,6 +615,12 @@
                         "null"
                       ],
                       "properties": {
+                        "daily_units_limit": {
+                          "type": "integer"
+                        },
+                        "daily_units_used": {
+                          "type": "integer"
+                        },
                         "daily_tokens_limit": {
                           "type": "integer"
                         },
@@ -1254,6 +1296,11 @@
                 }
               }
             }
+          },
+          "pending_approvals_total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "All pending approvals before limiting the preview to 20."
           }
         }
       },
@@ -1374,7 +1421,7 @@
           },
           "cached": {
             "type": "boolean",
-            "description": "Served from the answer cache of frequent KB questions"
+            "description": "Legacy field. Generated answers are never reused"
           },
           "latency_ms": {
             "type": "integer"
@@ -1406,10 +1453,12 @@
             "type": "string",
             "enum": [
               "llm_unavailable",
+              "ai_unavailable",
               "timeout",
               "internal",
               "rate_limited"
-            ]
+            ],
+            "description": "ai_unavailable is emitted only by the backend when the AI service is unreachable."
           },
           "message": {
             "type": "string",
@@ -1498,6 +1547,12 @@
         ],
         "description": "Unanswered/escalated questions grouped by topic: what is missing in the knowledge base.",
         "properties": {
+          "unavailable_reason": {
+            "type": "string",
+            "enum": [
+              "private_questions"
+            ]
+          },
           "total_questions": {
             "type": "integer"
           },

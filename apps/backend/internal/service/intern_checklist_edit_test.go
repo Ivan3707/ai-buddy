@@ -129,11 +129,15 @@ func TestCompleteChecklistsDemo(t *testing.T) {
 	if _, err := NewProgressService(db).SubmitItem(ctx, intern.ID, reviewed, &text, nil); err != nil {
 		t.Fatal(err)
 	}
+	lead := createAuthIntegrationUser(t, db, ctx, model.RoleTeamlead)
+	if _, err := db.Exec("UPDATE users SET teamlead_id=$1 WHERE id=$2", lead.ID, intern.ID); err != nil {
+		t.Fatal(err)
+	}
 	admin := NewAdminService(db, "http://127.0.0.1:1", nil)
-	if _, err := admin.CompleteChecklists(ctx, *intern.BuddyID, *intern.BuddyID); !errors.Is(err, repository.ErrNotFound) {
+	if _, err := admin.CompleteChecklists(ctx, lead.ID, *intern.BuddyID); !errors.Is(err, repository.ErrNotFound) {
 		t.Fatalf("staff account: %v", err)
 	}
-	res, err := admin.CompleteChecklists(ctx, *intern.BuddyID, intern.ID)
+	res, err := admin.CompleteChecklists(ctx, lead.ID, intern.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +154,7 @@ func TestCompleteChecklistsDemo(t *testing.T) {
 	if got := getProgressForTest(t, db, ctx, intern.ID, reviewed).Status; got != model.StatusVerified {
 		t.Fatalf("review task status: %s", got)
 	}
-	again, err := admin.CompleteChecklists(ctx, *intern.BuddyID, intern.ID)
+	again, err := admin.CompleteChecklists(ctx, lead.ID, intern.ID)
 	if err != nil || again.ItemsCompleted != 0 || again.SubmissionsApproved != 0 {
 		t.Fatalf("second run must change nothing: %+v %v", again, err)
 	}
@@ -207,5 +211,16 @@ func TestListInternSubmissionsAccess(t *testing.T) {
 	}
 	if _, err := progress.ListInternSubmissions(ctx, lead, intern.ID, uuid.New()); !errors.Is(err, repository.ErrNotFound) {
 		t.Fatalf("missing item: %v", err)
+	}
+	replacement := createAuthIntegrationUser(t, db, ctx, model.RoleBuddy)
+	if _, err := db.Exec("UPDATE users SET buddy_id=$2 WHERE id=$1", intern.ID, replacement.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := progress.ListInternSubmissions(ctx, buddy, intern.ID, itemID); !errors.Is(err, ErrInternNotAssigned) {
+		t.Fatalf("previous buddy retained review history: %v", err)
+	}
+	history, err := progress.ListInternSubmissions(ctx, replacement, intern.ID, itemID)
+	if err != nil || len(history) != 1 || history[0].ReviewedBy == nil || *history[0].ReviewedBy != buddy.ID || history[0].ReviewComment == nil || *history[0].ReviewComment != "redo" {
+		t.Fatalf("review attribution lost: %+v %v", history, err)
 	}
 }

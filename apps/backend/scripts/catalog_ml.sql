@@ -44,7 +44,7 @@ BEGIN
     INTO actual
     FROM checklist_items i
     JOIN checklist_stages s ON s.id=i.stage_id
-    WHERE i.checklist_id=target_checklist_id;
+    WHERE i.checklist_id=target_checklist_id AND i.assigned_user_id IS NULL;
     SELECT jsonb_agg(jsonb_build_array(
       position,stage_position,title,description,expected_result,
       requires_review,estimated_minutes,NULL

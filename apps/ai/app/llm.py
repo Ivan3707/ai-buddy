@@ -10,7 +10,6 @@ import time
 from collections.abc import AsyncIterator
 import logging
 from dataclasses import dataclass, field, replace
-from datetime import date, timedelta
 from typing import Any, Protocol
 
 import httpx
@@ -18,7 +17,7 @@ import httpx
 log = logging.getLogger("ai.llm")
 
 from .config import Settings
-from . import mock_answers
+from . import budget, mock_answers
 from .metrics import FALLBACK
 from .retrieval import Hit
 from .schemas import AgentChatRequest
@@ -27,6 +26,7 @@ from .schemas import AgentChatRequest
 @dataclass(frozen=True)
 class TextDelta:
     text: str
+    no_answer: bool = False
 
 
 @dataclass(frozen=True)
@@ -48,7 +48,7 @@ LLMEvent = TextDelta | ToolCall | Usage
 class LLMError(Exception):
     def __init__(self, code: str, detail: str = ""):
         super().__init__(f"{code}: {detail}" if detail else code)
-        self.code = code  # llm_unavailable | timeout (ErrorEvent.code)
+        self.code = code  # budget is translated to rate_limited for SSE
 
 
 @dataclass
@@ -57,6 +57,7 @@ class Turn:
     hits: list[Hit]
     messages: list[dict[str, str]]
     tools: list[dict[str, Any]] = field(default_factory=list)
+    service: bool = False
 
 
 class LLM(Protocol):
@@ -89,11 +90,17 @@ class OpenAICompatibleLLM:
         timeout = httpx.Timeout(10.0, read=self.s.first_byte_timeout_s)
         deadline = time.monotonic() + self.s.timeout_s
         headers = {"Authorization": f"Bearer {self.s.api_key}"}
+        body = self._body(turn)
+        try:
+            reservation = await budget.reserve(self.s, body, None if turn.service else turn.request.user_context.user_id)
+        except budget.BudgetError as exc:
+            raise LLMError("budget") from exc
+        usage = None
         calls: dict[int, dict[str, str]] = {}
         try:
             async with httpx.AsyncClient(transport=self.transport, timeout=timeout) as client:
                 async with client.stream("POST", f"{self.s.base_url}/chat/completions",
-                                         json=self._body(turn), headers=headers) as resp:
+                                         json=body, headers=headers) as resp:
                     if resp.status_code >= 400:
                         await resp.aread()
                         raise LLMError("llm_unavailable", f"provider HTTP {resp.status_code}")
@@ -104,14 +111,18 @@ class OpenAICompatibleLLM:
                             continue  # blank separators and ": keep-alive" comments
                         data = line[5:].strip()
                         if data == "[DONE]":
+                            await reservation.settle(usage)
+                            if budget.valid_usage(usage):
+                                details = usage.get("prompt_tokens_details")
+                                cached = details.get("cached_tokens") if isinstance(details, dict) else None
+                                yield Usage(usage["prompt_tokens"], usage["completion_tokens"],
+                                            cached if type(cached) is int and cached > 0 else 0)
                             break
                         chunk = json.loads(data)
                         if "error" in chunk:
                             raise LLMError("llm_unavailable", "provider error in stream")
-                        if chunk.get("usage"):
-                            u = chunk["usage"]
-                            cached = (u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0
-                            yield Usage(u.get("prompt_tokens", 0), u.get("completion_tokens", 0), cached)
+                        # A later data frame invalidates any provisional counters.
+                        usage = None if chunk.get("choices") else chunk.get("usage")
                         for choice in chunk.get("choices") or []:
                             delta = choice.get("delta") or {}
                             if delta.get("content"):
@@ -122,6 +133,8 @@ class OpenAICompatibleLLM:
                                 fn = tc.get("function") or {}
                                 acc["name"] += fn.get("name") or ""
                                 acc["arguments"] += fn.get("arguments") or ""
+                    else:
+                        raise LLMError("llm_unavailable", "stream ended before [DONE]")
         except httpx.TimeoutException as e:
             raise LLMError("timeout", type(e).__name__) from e
         except httpx.HTTPError as e:
@@ -146,7 +159,6 @@ class MockLLM:
         msg = turn.request.message.casefold()
         tools = {t["function"]["name"] for t in turn.tools}
         wants_action = any(w in msg for w in ACTION_WORDS) and not msg.lstrip().startswith("как")
-        today = turn.request.user_context.today or date.today()
 
         ready = mock_answers.answer(turn.request)
         # our page hints ("что тут смотреть?", "это ещё актуально?") carry the topic in the page, so any match counts
@@ -155,9 +167,9 @@ class MockLLM:
             for line in ready.splitlines(keepends=True):
                 yield TextDelta(line)
         elif wants_action and "propose_leave_request" in tools and ("отгул" in msg or "отпуск" in msg):
-            day = (today + timedelta(days=7)).isoformat()
             kind = "vacation" if "отпуск" in msg else "day_off"
-            yield ToolCall("propose_leave_request", json.dumps({"kind": kind, "date_from": day, "date_to": day}))
+            yield TextDelta("В деморежиме я не распознаю даты из сообщения. Выбери даты в форме и проверь их перед отправкой.")
+            yield ToolCall("show_form", json.dumps({"form": "leave_request", "prefill": {"kind": kind}}))
         elif wants_action and "propose_access_request" in tools and "доступ" in msg:
             system = next((s for s in SYSTEMS if s in msg), "jira")
             yield ToolCall("propose_access_request", json.dumps({
@@ -169,8 +181,10 @@ class MockLLM:
             for word in text.split(" "):
                 yield TextDelta(word + " ")
         else:
-            yield TextDelta("В базе знаний этого нет. Могу передать вопрос наставнику.")
-            if "propose_mentor_question" in tools:
+            can_forward = "propose_mentor_question" in tools
+            offer = " Могу передать вопрос наставнику." if can_forward else ""
+            yield TextDelta("В базе знаний этого нет." + offer, no_answer=True)
+            if can_forward:
                 yield ToolCall("propose_mentor_question",
                                json.dumps({"question": turn.request.message}, ensure_ascii=False))
         yield Usage()
@@ -194,7 +208,7 @@ class FallbackLLM:
                 yield ev
             return
         except LLMError as e:
-            if started:
+            if started or e.code == "budget":
                 raise
             log.warning("primary LLM failed (%s), using fallback model=%s", e.code, self.fallback_name)
             FALLBACK.inc()

@@ -1,4 +1,5 @@
 ---
+visibility: public
 id: wiki-faq
 title: FAQ сотрудников (вики, редактируется сотрудниками)
 url: https://wiki.demo.local/faq

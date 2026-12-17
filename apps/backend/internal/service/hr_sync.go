@@ -234,7 +234,7 @@ func (s *HRSynchronizer) Sync(ctx context.Context, employees []CorporateEmployee
 			buddy = resolved[e.BuddyID]
 			lead = resolved[e.ManagerID]
 		}
-		err = repo.Update(ctx, repository.HRProfile{ID: id, CorporateID: e.ID, Email: e.Email, Role: e.Role, Profession: hrProfessionValue(e.Profession), Department: e.Department, Team: e.Team, BuddyID: buddy, TeamleadID: lead, FirstName: e.FirstName, LastName: e.LastName, Telegram: e.Telegram, BirthDate: e.BirthDate, EmployedSince: e.EmployedSince})
+		err = repo.Update(ctx, repository.HRProfile{Active: e.Active, ID: id, CorporateID: e.ID, Email: e.Email, Role: e.Role, Profession: hrProfessionValue(e.Profession), Department: e.Department, Team: e.Team, BuddyID: buddy, TeamleadID: lead, FirstName: e.FirstName, LastName: e.LastName, Telegram: e.Telegram, BirthDate: e.BirthDate, EmployedSince: e.EmployedSince})
 		if err != nil {
 			return 0, fmt.Errorf("update %s: %w", e.ID, err)
 		}

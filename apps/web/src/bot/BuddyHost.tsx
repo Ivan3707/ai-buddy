@@ -3,12 +3,12 @@ import { getChecklists, getMe, type User } from '@ai-buddy/client';
 import '@buddy/buddy/widget.js';
 import { createGateway } from '@buddy/lib/gateway.js';
 import { auth } from '../session';
-import { bot, ownQuestions, REQUEST_STATUS, type Hint } from './api';
+import { bot, ownQuestions, type Hint } from './api';
 
 // Бади on the site: the same widget as in the Chrome extension (apps/extension/buddy/widget.js), talking to the
 // backend with the site session. If the extension is installed, its Бади takes over this page too (one character,
 // one look) and the site only sends it the nudges below through window.postMessage.
-// Nudges: a hint for a task the intern is stuck on (backend hint worker + AI /hint), a request status change,
+// Nudges: a hint for a task the intern is stuck on (local timer offer),
 // a mentor's answer; for staff — new escalated questions and requests.
 
 type Nudge = { id: string; text: string; detail?: string; ask?: string; go?: string; hint?: Hint; happy?: boolean };
@@ -33,13 +33,14 @@ export function BuddyHost({ token, user, onNavigate }: { token: string; user: Us
   useEffect(() => {
     if (extension || !window.AIBuddyWidget) return;
     const prefix = `ai-buddy:${user.id}:`;
+    const storageFor = (key: string) => key.startsWith('buddyRequests:') ? localStorage : sessionStorage;
     const gateway = createGateway({
       baseUrl: '',
       auth,
       store: { // the conversation lives for the tab session, like the site session
-        get: async key => read(sessionStorage, prefix + key),
-        set: async (key, value) => write(sessionStorage, prefix + key, value),
-        remove: async key => { try { sessionStorage.removeItem(prefix + key); } catch { /* ignore */ } },
+        get: async key => read(storageFor(key), prefix + key),
+        set: async (key, value) => write(storageFor(key), prefix + key, value),
+        remove: async key => { try { storageFor(key).removeItem(prefix + key); } catch { /* ignore */ } },
       },
       client: { getMe },
     });
@@ -49,14 +50,15 @@ export function BuddyHost({ token, user, onNavigate }: { token: string; user: Us
         get: async key => read(localStorage, `ai-buddy-widget:${key}`),
         set: async (key, value) => write(localStorage, `ai-buddy-widget:${key}`, value),
       },
-      features: { login: false, pageContext: false, hide: false, requests: false },
+      features: { login: false, pageContext: false, hide: false, requests: intern },
       installHint: { url: '/install-extension.html' },
+      wikiUrl: '/wiki/index.html',
       portalUrl: (kind: string, id: string) => `${location.origin}/portal/requests/${kind}/${encodeURIComponent(id)}`,
     });
     api.show();
     widget.current = api;
     return () => { api.remove(); widget.current = null; };
-  }, [extension, user.id]);
+  }, [extension, intern, user.id]);
 
   // ---------- nudges ----------
   const shown = useRef<Set<string>>(new Set());
@@ -85,7 +87,7 @@ export function BuddyHost({ token, user, onNavigate }: { token: string; user: Us
     shown.current.add(n.id);
     if (extension) {
       pending.current.set(n.id, n);
-      window.postMessage({ source: 'ai-buddy-web', op: 'say', id: n.id, text: n.text, detail: n.detail, question: n.ask,
+      window.postMessage({ source: 'ai-buddy-web', op: 'say', id: n.id, hintId: n.hint?.id, text: n.text, detail: n.detail, question: n.ask,
         mood: n.happy ? 'happy' : 'waving' }, location.origin);
       return;
     }
@@ -93,7 +95,7 @@ export function BuddyHost({ token, user, onNavigate }: { token: string; user: Us
     if (!api) return;
     const done = () => void readHint(n);
     void api.say(n.text, {
-      detail: n.detail, queue: true, ms: 0, mood: n.happy ? 'happy' : 'waving',
+      detail: n.detail, hintId: n.hint?.id, queue: true, ms: 0, mood: n.happy ? 'happy' : 'waving',
       onClick: () => { done(); if (n.go) onNavigate(n.go); else if (n.ask) void api.ask(n.ask); else void api.open(); },
       buttons: [
         ...(n.ask ? [{ label: 'Обсудить с Бади', onClick: () => { done(); void api.ask(n.ask!); } }] : []),
@@ -121,7 +123,7 @@ export function BuddyHost({ token, user, onNavigate }: { token: string; user: Us
     const first = !Object.keys(seen).length;
     try {
       if (intern) {
-        const [hints, requests, questions] = await Promise.all([bot.hints(token).catch(() => []), bot.requests(token), ownQuestions(token)]);
+        const [hints, questions] = await Promise.all([bot.hints(token).catch(() => []), ownQuestions(token)]);
         for (const h of hints.filter(h => !h.read_at)) {
           if (!titles.current.size) {
             const lists = await getChecklists('', token).catch(() => null);
@@ -129,15 +131,7 @@ export function BuddyHost({ token, user, onNavigate }: { token: string; user: Us
           }
           const title = titles.current.get(h.item_id);
           push({ id: `hint-${h.id}`, hint: h, detail: h.text, ask: title ? `Помоги с задачей «${title}»: с чего начать?` : undefined,
-            text: title ? `Задача «${title}» идёт дольше плана. У меня есть подсказка:` : 'У меня есть подсказка по текущей задаче:' });
-        }
-        if (!extension) { // the extension's Бади watches request statuses itself
-          for (const r of requests) {
-            const key = `req-${r.id}`;
-            if (!first && seen[key] && seen[key] !== r.status && r.status !== 'pending_approval')
-              push({ id: `${key}-${r.status}`, happy: r.status === 'approved', text: `${r.status === 'approved' ? '🎉 ' : ''}Заявка ${r.number}: ${REQUEST_STATUS[r.status]}.` });
-            seen[key] = r.status;
-          }
+            text: title ? `Задача «${title}» идёт дольше плана.` : 'Текущая задача идёт дольше плана.' });
         }
         for (const q of questions) {
           const key = `q-${q.id}`;
@@ -156,7 +150,7 @@ export function BuddyHost({ token, user, onNavigate }: { token: string; user: Us
       seen.init = '1';
       write(localStorage, seenKey, seen);
     } catch { /* offline or token refresh in progress: try next time */ }
-  }, [extension, intern, push, seenKey, user.role]);
+  }, [intern, push, seenKey, user.role]);
 
   useEffect(() => {
     const first = setTimeout(() => void poll(), 2500); // after the greeting

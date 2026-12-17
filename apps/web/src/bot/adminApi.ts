@@ -13,7 +13,7 @@ export type AdminBalance = {
 };
 export type AdminLlm = {
   provider: string; mode: 'mock' | 'llm'; model: string; fallback_model?: string; balance: AdminBalance;
-  budget: { daily_tokens_limit: number; daily_tokens_used: number; per_minute_limit: number } | null;
+  budget: { daily_units_limit?: number; daily_units_used?: number; daily_tokens_limit: number; daily_tokens_used: number; per_minute_limit: number } | null;
 };
 export type AdminPing = { ok: boolean; mode?: string; model?: string; latency_ms: number; answer: string; input_tokens?: number; output_tokens?: number; error?: string };
 export type AdminCheck = { id: string; title: string; status: 'ok' | 'error'; detail: string; latency_ms: number };

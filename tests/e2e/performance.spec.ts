@@ -1,9 +1,8 @@
-
 import { test, expect } from '@playwright/test';
+import { login } from './session';
 import { performance } from 'node:perf_hooks';
 import {
   mkdirSync,
-  readFileSync,
   writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
@@ -11,33 +10,6 @@ import path from 'node:path';
 const WARMUP = 3;
 const RUNS = 30;
 const THRESHOLD_MS = 1000;
-
-type Credential = {
-  email: string;
-  password: string;
-};
-
-function credentials(): Credential {
-  const file = process.env.E2E_CREDENTIALS_FILE;
-
-  if (!file) {
-    throw new Error('E2E_CREDENTIALS_FILE is required');
-  }
-
-  const accounts = JSON.parse(
-    readFileSync(file, 'utf8')
-  ) as Credential[];
-
-  const account = accounts.find(
-    item => item.email === 'backend.intern@demo.example'
-  );
-
-  if (!account) {
-    throw new Error('Test intern credentials not found');
-  }
-
-  return account;
-}
 
 function percentile(values: number[], p: number): number {
   const sorted = [...values].sort((a, b) => a - b);
@@ -49,43 +21,16 @@ function percentile(values: number[], p: number): number {
 
   return sorted[index];
 }
-test.use({
-  channel: 'chrome',
-});
 test('Web navigation performance baseline', async ({ page }) => {
   test.setTimeout(600_000);
 
-  const account = credentials();
-
-  await page.goto('/');
-
-  await page.getByTestId('email').fill(account.email);
-  await page.getByTestId('password').fill(account.password);
-  await page.getByTestId('login').click();
-
-  await expect(
-    page.locator('.dashboard-panels')
-  ).toBeVisible();
+  await login(page, 'backend.intern');
+  const nav = page.getByRole('navigation', { name: 'Основная навигация' });
 
   const scenarios = [
-    {
-      name: 'checklists',
-      nav: 'nav-checklists',
-      heading: 'Мои чек-листы',
-      ready: '.task-row',
-    },
-    {
-      name: 'calendar',
-      nav: 'nav-calendar',
-      heading: 'Календарь',
-      ready: '.calendar-grid',
-    },
-    {
-      name: 'profile',
-      nav: 'nav-profile',
-      heading: 'Профиль',
-      ready: '.profile-grid',
-    },
+    { name: 'checklists', button: nav.getByRole('button', { name: 'Задачи' }), ready: page.locator('.kanban-card-top').first() },
+    { name: 'calendar', button: nav.getByRole('button', { name: 'Календарь' }), ready: page.locator('.cal-grid') },
+    { name: 'profile', button: page.getByRole('button', { name: 'Профиль' }), ready: page.getByRole('dialog', { name: 'Профиль' }) },
   ];
 
   const rows: string[] = [
@@ -97,32 +42,34 @@ test('Web navigation performance baseline', async ({ page }) => {
 
     for (let i = -WARMUP; i < RUNS; i++) {
       // Подготавливаем одинаковое исходное состояние.
-      await page.getByTestId('nav-home').click();
+      // Both home and calendar fetch events. Observe each new request before
+      // clicking so a late reply from the mini calendar cannot mask a failure.
+      const calendarRequest = () => scenario.name === 'calendar'
+        ? page.waitForRequest(r => r.url().endsWith('/api/calendar/events') && r.method() === 'GET')
+        : undefined;
+      const homeEvents = calendarRequest();
+      await nav.getByRole('button', { name: 'Главная' }).click();
+      await expect(page.locator('.home-top')).toBeVisible();
+      await homeEvents;
 
-      await expect(
-        page.locator('.dashboard-panels')
-      ).toBeVisible();
-
+      const events = calendarRequest();
       const start = performance.now();
-
-      await page.getByTestId(scenario.nav).click();
-
-      await expect(
-        page.getByRole('heading', {
-          name: scenario.heading,
-          level: 1,
-        })
-      ).toBeVisible();
-
-      await expect(
-        page.locator(scenario.ready).first()
-      ).toBeVisible();
-
+      await scenario.button.click();
+      await expect(scenario.ready).toBeVisible();
       const duration = performance.now() - start;
 
-      await expect(
-        page.locator('.notice.error')
-      ).toHaveCount(0);
+      // Keep the visual timing comparable, but reject failed loads.
+      if (events) {
+        const response = await (await events).response();
+        if (!response) throw new Error('Calendar request failed');
+        expect(response.status()).toBe(200);
+        expect(Array.isArray(await response.json())).toBe(true);
+      }
+      await expect(page.getByRole('alert')).toHaveCount(0);
+      if (scenario.name === 'profile') {
+        await page.keyboard.press('Escape');
+        await expect(scenario.ready).toBeHidden();
+      }
 
       // Отбрасываем прогревочные измерения.
       if (i < 0) {

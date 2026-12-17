@@ -1,4 +1,5 @@
 ---
+visibility: public
 id: leave
 title: Отпуска, отгулы и больничный
 url: https://wiki.demo.local/hr/leave

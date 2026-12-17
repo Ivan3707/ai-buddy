@@ -3,6 +3,8 @@ services:
     build:
       context: .
       dockerfile: apps/ai/Dockerfile
+    volumes:
+      - ai_budget:/var/lib/ai-budget
     extra_hosts:
       - "host.docker.internal:host-gateway"
     environment:
@@ -20,8 +22,13 @@ services:
       LLM_FIRST_BYTE_TIMEOUT_SECONDS: ${LLM_FIRST_BYTE_TIMEOUT_SECONDS:-15}
       LLM_MAX_OUTPUT_TOKENS: ${LLM_MAX_OUTPUT_TOKENS:-1024}
       RAG_MODE: ${RAG_MODE:-hybrid}
-      ANSWER_CACHE_TTL_SECONDS: ${ANSWER_CACHE_TTL_SECONDS:-3600}
       RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-20}
+      LLM_BUDGET_DB: /var/lib/ai-budget/ledger.sqlite
+      LLM_PRICES_JSON: ${LLM_PRICES_JSON:-}
+      LLM_DAILY_UNITS: ${LLM_DAILY_UNITS:-1000000}
+      LLM_USER_DAILY_UNITS: ${LLM_USER_DAILY_UNITS:-200000}
+      LLM_SERVICE_DAILY_UNITS: ${LLM_SERVICE_DAILY_UNITS:-300000}
+      LLM_MAX_INPUT_BYTES: ${LLM_MAX_INPUT_BYTES:-65536}
       LLM_DAILY_TOKEN_BUDGET: ${LLM_DAILY_TOKEN_BUDGET:-0}
       RAG_TOP_K: ${RAG_TOP_K:-4}
       RAG_MIN_SCORE: ${RAG_MIN_SCORE:-0.2}
@@ -34,7 +41,7 @@ services:
       CONFLUENCE_SPACE: ${CONFLUENCE_SPACE:-}
       KB_RELOAD_SECONDS: ${KB_RELOAD_SECONDS:-0}
       # Where the demo wiki (web: /wiki/<id>.html, built from data/kb) is opened from source links.
-      KB_WIKI_URL: ${KB_WIKI_URL:-http://127.0.0.1:5173/wiki}
+      KB_WIKI_URL: ${KB_WIKI_URL:-${PUBLIC_WEB_ORIGIN:-http://127.0.0.1:${WEB_PORT:-5173}}/wiki}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health')"]
       interval: 5s
@@ -69,6 +76,8 @@ services:
       - "127.0.0.1:${BACKEND_PORT:-8080}:8080"
     environment:
       AI_URL: http://ai:8001
+      KB_SOURCE: ${KB_SOURCE:-markdown}
+      KB_WIKI_URL: ${KB_WIKI_URL:-${PUBLIC_WEB_ORIGIN:-http://127.0.0.1:${WEB_PORT:-5173}}/wiki}
       DB_HOST: postgres
       DB_PORT: 5432
       DB_USER: ${DB_USER:-app}
@@ -76,10 +85,8 @@ services:
       DB_NAME: ${DB_NAME:-app}
       DB_SSLMODE: disable
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be configured}
-      ADMIN_OPEN_FOR_ALL: ${ADMIN_OPEN_FOR_ALL:-0}
+      ADMIN_OPEN_FOR_ALL: "0"
     depends_on:
-      ai:
-        condition: service_healthy
       postgres:
         condition: service_healthy
       init:
@@ -121,4 +128,5 @@ services:
       timeout: 5s
       retries: 5
 volumes:
+  ai_budget:
   postgres_data:

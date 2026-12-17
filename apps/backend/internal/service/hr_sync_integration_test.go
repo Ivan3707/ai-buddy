@@ -2,12 +2,14 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/nvkmaksim/ai-buddy/backend/internal/model"
+	"github.com/nvkmaksim/ai-buddy/backend/internal/repository"
 	"github.com/nvkmaksim/ai-buddy/backend/internal/security"
 )
 
@@ -66,7 +68,8 @@ func TestHRSynchronizerPostgres(t *testing.T) {
 	if err = db.QueryRowContext(ctx, `SELECT id,password_hash FROM users WHERE corporate_id=$1`, ids[2]).Scan(&id, &hash); err != nil {
 		t.Fatal(err)
 	}
-	valid, err := security.VerifyPassword(credentials[2].Password, hash)
+	password := credentials[2].Password
+	valid, err := security.VerifyPassword(password, hash)
 	if err != nil || !valid {
 		t.Fatalf("new login credential invalid: %v", err)
 	}
@@ -112,6 +115,17 @@ func TestHRSynchronizerPostgres(t *testing.T) {
 	if buddy != expectedBuddy || lead != expectedLead {
 		t.Fatal("HR assignments not updated")
 	}
+	_, jwt := newAuthIntegrationService(t, db)
+	sessions := repository.NewSessionRepository(db)
+	auth := NewAuthServiceWithSessions(repository.NewUserRepository(db), jwt, sessions)
+	login, err := auth.Login(ctx, email, password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, sid, err := jwt.ValidateSessionAccessToken(login.AccessToken)
+	if err != nil {
+		t.Fatal(err)
+	}
 	changed := append([]CorporateEmployee(nil), employees...)
 	changed = append(changed[:2], changed[3:]...)
 	if _, err = sync.Sync(ctx, changed, capture); err != nil {
@@ -119,6 +133,28 @@ func TestHRSynchronizerPostgres(t *testing.T) {
 	}
 	if err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE corporate_id=$1`, ids[2]).Scan(&count); err != nil || count != 1 {
 		t.Fatal("missing HR record deleted user")
+	}
+	if active, err := sessions.IsActive(ctx, sid, id); err != nil || !active {
+		t.Fatal("missing employee lost session", err)
+	}
+	inactive := append([]CorporateEmployee(nil), employees...)
+	if err := json.Unmarshal([]byte(`{"active":false}`), &inactive[2]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sync.Sync(ctx, inactive, capture); err != nil {
+		t.Fatal(err)
+	}
+	if active, err := sessions.IsActive(ctx, sid, id); err != nil || active {
+		t.Error("inactive employee retained session", err)
+	}
+	if _, _, _, err := auth.Refresh(ctx, login.RefreshToken); !errors.Is(err, ErrInvalidRefresh) {
+		t.Error("refresh after dismissal", err)
+	}
+	if _, err := sync.Sync(ctx, employees, capture); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := auth.Login(ctx, email, password); !errors.Is(err, ErrInvalidCredentials) {
+		t.Error("login after dismissal", err)
 	}
 	duplicate := append([]CorporateEmployee(nil), employees...)
 	duplicate[2].Email = duplicate[1].Email

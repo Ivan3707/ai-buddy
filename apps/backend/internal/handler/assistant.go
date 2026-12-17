@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -44,6 +45,7 @@ func RegisterAssistantRoutes(mux *http.ServeMux, auth func(http.Handler) http.Ha
 	route("GET /api/requests/{id}", h.request)
 	route("GET /api/buddy/requests", h.staffRequests)
 	route("POST /api/buddy/requests/{id}/decision", h.decide)
+	route("POST /api/questions/{id}/redirect", h.redirectQuestion)
 	route("GET /api/questions", h.ownQuestions)
 	route("POST /api/questions", h.createQuestion)
 	route("GET /api/buddy/questions", h.questions)
@@ -61,15 +63,21 @@ func assistantError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, repository.ErrNotFound):
 		send(w, http.StatusNotFound, map[string]string{"error": "not found"})
+	case errors.Is(err, service.ErrNoRecipient):
+		send(w, http.StatusForbidden, map[string]string{"error": err.Error()})
 	case errors.Is(err, service.ErrNotBuddy), errors.Is(err, service.ErrNotTeamlead):
 		send(w, http.StatusForbidden, map[string]string{"error": "forbidden"})
-	case errors.Is(err, service.ErrActionCancelled), errors.Is(err, service.ErrActionExecuted),
+	case errors.Is(err, service.ErrIdempotencyConflict):
+		send(w, http.StatusConflict, map[string]string{"error": "idempotency key used for different request"})
+	case errors.Is(err, service.ErrRedirectConflict), errors.Is(err, service.ErrActionCancelled), errors.Is(err, service.ErrActionExecuted),
 		errors.Is(err, service.ErrQuestionAnswered), errors.Is(err, service.ErrRequestNotPending):
 		send(w, http.StatusConflict, map[string]string{"error": err.Error()})
 	case errors.Is(err, service.ErrActionInvalid):
 		send(w, http.StatusUnprocessableEntity, map[string]string{"error": err.Error()})
 	case errors.Is(err, service.ErrInvalidDecision):
 		send(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+	case errors.Is(err, service.ErrAIBudget):
+		send(w, http.StatusTooManyRequests, map[string]string{"error": err.Error()})
 	case errors.Is(err, service.ErrAIUnavailable):
 		send(w, http.StatusBadGateway, map[string]string{"error": "AI unavailable"})
 	default:
@@ -108,6 +116,10 @@ func sseWriter(w http.ResponseWriter) (service.Emit, bool) {
 	w.WriteHeader(http.StatusOK)
 	flusher.Flush()
 	return func(event string, data []byte) error {
+		// Bound the time a slow client can hold the delivery lock.
+		controller := http.NewResponseController(w)
+		_ = controller.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		defer func() { _ = controller.SetWriteDeadline(time.Now().Add(3 * time.Minute)) }()
 		if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, data); err != nil {
 			return err
 		}
@@ -138,12 +150,13 @@ func (h assistantHandler) chatStream(w http.ResponseWriter, r *http.Request, use
 		send(w, http.StatusBadRequest, map[string]string{"error": "invalid page_context"})
 		return
 	}
-	uc, err := h.s.UserContext(r.Context(), user)
+
+	conversationID, history, err := h.s.StartTurn(r.Context(), user.ID, body.ConversationID)
 	if err != nil {
 		assistantError(w, err)
 		return
 	}
-	conversationID, history, err := h.s.StartTurn(r.Context(), user.ID, body.ConversationID, body.Message)
+	uc, err := h.s.UserContext(r.Context(), user)
 	if err != nil {
 		assistantError(w, err)
 		return
@@ -156,16 +169,16 @@ func (h assistantHandler) chatStream(w http.ResponseWriter, r *http.Request, use
 	if !ok {
 		return
 	}
-	_ = h.s.Relay(r.Context(), user.ID, conversationID, "/v1/chat/stream", payload, emit)
+	_ = h.s.Relay(r.Context(), user.ID, conversationID, body.Message, "/v1/chat/stream", payload, emit)
 }
 
 func (h assistantHandler) brief(w http.ResponseWriter, r *http.Request, user *model.User) {
-	uc, err := h.s.UserContext(r.Context(), user)
+	conversationID, err := h.s.BriefConversation(r.Context(), user.ID)
 	if err != nil {
 		assistantError(w, err)
 		return
 	}
-	conversationID, err := h.s.BriefConversation(r.Context(), user.ID)
+	uc, err := h.s.UserContext(r.Context(), user)
 	if err != nil {
 		assistantError(w, err)
 		return
@@ -174,7 +187,7 @@ func (h assistantHandler) brief(w http.ResponseWriter, r *http.Request, user *mo
 	if !ok {
 		return
 	}
-	_ = h.s.Relay(r.Context(), user.ID, conversationID, "/v1/brief/stream", map[string]any{"user_context": uc}, emit)
+	_ = h.s.Relay(r.Context(), user.ID, conversationID, "", "/v1/brief/stream", map[string]any{"user_context": uc}, emit)
 }
 
 func (h assistantHandler) messages(w http.ResponseWriter, r *http.Request, user *model.User) {
@@ -253,7 +266,7 @@ func (h assistantHandler) cancel(w http.ResponseWriter, r *http.Request, user *m
 }
 
 func (h assistantHandler) requests(w http.ResponseWriter, r *http.Request, user *model.User) {
-	list, err := h.s.ListRequests(r.Context(), user.ID, 100)
+	list, err := h.s.ListRequests(r.Context(), user.ID, 0)
 	if err != nil {
 		assistantError(w, err)
 		return
@@ -265,12 +278,13 @@ func (h assistantHandler) createRequest(w http.ResponseWriter, r *http.Request, 
 	var in struct {
 		Type   string          `json:"type"`
 		Params json.RawMessage `json:"params"`
+		Key    *string         `json:"idempotency_key"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&in); err != nil {
 		send(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
 		return
 	}
-	result, err := h.s.CreateRequest(r.Context(), user, in.Type, in.Params)
+	result, created, err := h.s.CreateRequest(r.Context(), user, in.Type, in.Params, in.Key)
 	if err != nil {
 		assistantError(w, err)
 		return
@@ -283,7 +297,11 @@ func (h assistantHandler) createRequest(w http.ResponseWriter, r *http.Request, 
 		send(w, http.StatusUnprocessableEntity, map[string]string{"error": msg})
 		return
 	}
-	send(w, http.StatusCreated, result.Request)
+	status := http.StatusCreated
+	if !created {
+		status = http.StatusOK
+	}
+	send(w, status, result.Request)
 }
 
 func (h assistantHandler) request(w http.ResponseWriter, r *http.Request, user *model.User) {
@@ -300,7 +318,29 @@ func (h assistantHandler) request(w http.ResponseWriter, r *http.Request, user *
 }
 
 func (h assistantHandler) staffRequests(w http.ResponseWriter, r *http.Request, user *model.User) {
-	list, err := h.s.StaffRequests(r.Context(), user)
+	q := r.URL.Query()
+	status := q.Get("status")
+	if status != "" && status != "pending_approval" && status != "history" {
+		send(w, http.StatusBadRequest, map[string]string{"error": "invalid request status"})
+		return
+	}
+	limit, offset := 100, 0
+	if q.Has("limit") {
+		limit, _ = strconv.Atoi(q.Get("limit"))
+	}
+	if q.Has("offset") {
+		n, err := strconv.Atoi(q.Get("offset"))
+		if err != nil || n < 0 {
+			send(w, http.StatusBadRequest, map[string]string{"error": "invalid history offset"})
+			return
+		}
+		offset = n
+	}
+	if limit < 1 || limit > 100 || (status != "history" && (q.Has("limit") || q.Has("offset"))) {
+		send(w, http.StatusBadRequest, map[string]string{"error": "pagination requires history and limit 1..100"})
+		return
+	}
+	list, err := h.s.StaffRequests(r.Context(), user, status, limit, offset)
 	if err != nil {
 		assistantError(w, err)
 		return
@@ -444,4 +484,22 @@ func (h assistantHandler) metrics(w http.ResponseWriter, r *http.Request, user *
 		return
 	}
 	send(w, http.StatusOK, m)
+}
+
+func (h assistantHandler) redirectQuestion(w http.ResponseWriter, r *http.Request, user *model.User) {
+	id, ok := parsePathUUID(w, r, "id", "invalid question id")
+	if !ok {
+		return
+	}
+	var body struct {
+		BuddyID uuid.UUID `json:"buddy_id"`
+	}
+	if !decodeBody(w, r, &body, 1024) {
+		return
+	}
+	if err := h.s.RedirectQuestion(r.Context(), user, id, body.BuddyID); err != nil {
+		assistantError(w, err)
+		return
+	}
+	send(w, 200, map[string]bool{"ok": true})
 }

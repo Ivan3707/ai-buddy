@@ -1,4 +1,5 @@
 import asyncio
+from dataclasses import replace
 import json
 from pathlib import Path
 
@@ -51,7 +52,24 @@ def test_balance_not_exposed_by_other_providers_and_mock():
     assert not run(fetch_balance(Settings()))["available"]
 
 
-def test_ping_uses_model_settings_and_reports_usage():
+def test_ping_and_background_work_share_service_quota(tmp_path):
+    from app.llm import LLMError, OpenAICompatibleLLM
+    from app.llm_text import complete
+    import pytest
+
+    settings = replace(OR, budget_db=str(tmp_path / "ledger.db"), prices_json='{"m/x":[1,2]}',
+                       max_input_bytes=512, max_output_tokens=16, service_daily_units=544,
+                       rate_limit_per_minute=20)
+    seen = []
+    transport = httpx.MockTransport(lambda req: seen.append(req) or httpx.Response(200, json={}))
+    assert run(run_ping(settings, transport))["ok"]
+    assert "лимит" in run(run_ping(settings, transport))["error"]
+    with pytest.raises(LLMError, match="budget"):
+        run(complete(OpenAICompatibleLLM(settings, transport), [{"role": "user", "content": "hi"}]))
+    assert len(seen) == 1
+
+
+def test_ping_uses_model_settings_and_reports_usage(tmp_path):
     seen = {}
 
     def handler(request: httpx.Request):
@@ -60,6 +78,7 @@ def test_ping_uses_model_settings_and_reports_usage():
         return httpx.Response(200, json={"choices": [{"message": {"content": " pong "}}],
                                          "usage": {"prompt_tokens": 12, "completion_tokens": 2}})
     s = Settings(provider="openai_compatible", base_url="https://llm.test/v1", api_key="k", model="m",
+                 budget_db=str(tmp_path / "ledger.db"), prices_json='{"m":[1,2]}', rate_limit_per_minute=20,
                  extra_body={"reasoning": {"effort": "low"}})
     out = run(run_ping(s, httpx.MockTransport(handler)))
     assert seen["url"] == "https://llm.test/v1/chat/completions"
@@ -67,8 +86,9 @@ def test_ping_uses_model_settings_and_reports_usage():
     assert out["ok"] and out["answer"] == "pong" and out["input_tokens"] == 12 and out["output_tokens"] == 2
 
 
-def test_ping_errors_are_reported_without_body():
-    s = Settings(provider="openai_compatible", base_url="https://llm.test/v1", api_key="k", model="m")
+def test_ping_errors_are_reported_without_body(tmp_path):
+    s = Settings(provider="openai_compatible", base_url="https://llm.test/v1", api_key="k", model="m",
+                 budget_db=str(tmp_path / "ledger.db"), prices_json='{"m":[1,2]}', rate_limit_per_minute=20)
     out = run(run_ping(s, httpx.MockTransport(lambda r: httpx.Response(500, text="secret"))))
     assert not out["ok"] and "500" in out["error"] and "secret" not in json.dumps(out)
 
@@ -106,3 +126,18 @@ def test_limiter_budget_status():
     assert lim.budget_status() == {"daily_tokens_limit": 100, "daily_tokens_used": 30, "per_minute_limit": 5}
     now[0] += 86400 * 2
     assert lim.budget_status()["daily_tokens_used"] == 0
+
+
+def test_virtual_cost_after_restart_includes_missing_usage(tmp_path):
+    settings = replace(OR, budget_db=str(tmp_path / "ledger.db"), prices_json='{"m/x":[1,2]}',
+                       max_input_bytes=512, max_output_tokens=16, daily_units=560, rate_limit_per_minute=20)
+    response = httpx.Response(200, json={"usage": {"prompt_tokens": 12, "completion_tokens": 2}})
+    assert run(run_ping(settings, httpx.MockTransport(lambda r: response)))["ok"]
+    assert run(run_ping(settings, httpx.MockTransport(lambda r: httpx.Response(200, json={}))))["ok"]
+    app = create_app(settings=settings, retriever=BM25Retriever([]))
+    app.state.admin_transport = httpx.MockTransport(lambda r: httpx.Response(200, json={}))
+    with TestClient(app) as client:
+        budget = client.get("/v1/admin/llm").json()["budget"]
+        assert budget["daily_units_used"] == budget["daily_units_limit"] == 560
+        assert budget["daily_tokens_used"] == 542
+        assert not client.post("/v1/admin/llm-ping").json()["ok"]

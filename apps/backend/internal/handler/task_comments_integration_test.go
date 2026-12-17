@@ -234,6 +234,25 @@ func TestTaskCommentsWithPostgres(t *testing.T) {
 	if res, _ := do(intern, http.MethodGet, "/api/attachments/bad", nil); res.StatusCode != http.StatusBadRequest {
 		t.Fatalf("bad attachment id: %d", res.StatusCode)
 	}
+	if _, err := db.Exec("UPDATE users SET buddy_id=$2 WHERE id=$1", intern.ID, stranger.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, url := range []string{staffPath, download} {
+		res, body := do(buddy, "GET", url, nil)
+		expect(res, body, 403)
+		res, body = do(stranger, "GET", url, nil)
+		expect(res, body, 200)
+		if url == staffPath && (!strings.Contains(string(body), "Принято") || !strings.Contains(string(body), "Олег Наставников")) {
+			t.Error("original author or comment lost")
+		}
+	}
+	if _, err := db.Exec("UPDATE users SET active=false WHERE id=$1", intern.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, url := range []string{staffPath, download} {
+		res, body := do(stranger, "GET", url, nil)
+		expect(res, body, 404)
+	}
 }
 
 func TestSanitizeFilename(t *testing.T) {

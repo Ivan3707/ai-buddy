@@ -63,9 +63,10 @@ type UserContext struct {
 	OpenRequests   []ServiceRequest `json:"open_requests"`
 	AllowedActions []string         `json:"allowed_actions"`
 	// Staff only (buddy, teamlead): the interns this user is responsible for, as the backend sees them.
-	MyInterns        []teamInternContext `json:"my_interns"`
-	OpenQuestions    []openQuestionInfo  `json:"open_mentor_questions,omitempty"`
-	PendingApprovals []pendingApproval   `json:"pending_approvals,omitempty"`
+	MyInterns             []teamInternContext `json:"my_interns"`
+	OpenQuestions         []openQuestionInfo  `json:"open_mentor_questions,omitempty"`
+	PendingApprovalsTotal *int                `json:"pending_approvals_total,omitempty"`
+	PendingApprovals      []pendingApproval   `json:"pending_approvals,omitempty"`
 }
 
 // teamInternContext is a short progress summary of one intern for a mentor or team lead.

@@ -1,5 +1,5 @@
 -- +goose Up
--- Per-intern edits of a checklist made by the intern's teamlead (docs/intern-checklist-edits.md).
+-- Изменения чек-листа отдельного стажёра его руководителем (docs/technical/backend.md).
 -- The catalog (checklist_items with assigned_user_id IS NULL) is shared by all interns and stays untouched:
 -- a teamlead's change is stored on the intern's own progress row.
 --   hidden_at                 the task is removed from this intern's checklist (soft delete: submissions,

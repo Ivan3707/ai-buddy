@@ -1,4 +1,5 @@
 ---
+visibility: public
 id: work-schedule
 title: Рабочий график и удалённая работа
 url: https://wiki.demo.local/hr/schedule

@@ -109,7 +109,7 @@ BEGIN
       i.expected_result,i.requires_review,i.estimated_minutes) ORDER BY i.position),'[]'::jsonb)
       INTO actual
       FROM checklist_items i JOIN checklist_stages s ON s.id=i.stage_id
-      WHERE i.checklist_id=existing_id;
+      WHERE i.checklist_id=existing_id AND i.assigned_user_id IS NULL;
     SELECT COALESCE(jsonb_agg(jsonb_build_array(i.position,i.stage_position,i.title,i.description,
       i.expected_result,i.requires_review,i.estimated_minutes) ORDER BY i.position),'[]'::jsonb)
       INTO expected FROM _seed_items i WHERE i.scope=spec.scope;
@@ -150,7 +150,7 @@ BEGIN
    SELECT count(*) INTO stages_count FROM checklist_stages s JOIN checklists c ON s.checklist_id=c.id
     WHERE c.type=spec.type AND c.profession IS NOT DISTINCT FROM spec.profession;
    SELECT count(*) INTO items_count FROM checklist_items i JOIN checklists c ON i.checklist_id=c.id
-    WHERE c.type=spec.type AND c.profession IS NOT DISTINCT FROM spec.profession;
+    WHERE i.assigned_user_id IS NULL AND c.type=spec.type AND c.profession IS NOT DISTINCT FROM spec.profession;
    IF stages_count <> 3 OR items_count <> 12 THEN
      RAISE EXCEPTION 'Unexpected % seed counts: stages %, items %', spec.scope, stages_count, items_count;
    END IF;
@@ -161,8 +161,8 @@ COMMIT;
 -- Read-only check after application:
 SELECT c.type,c.profession,c.name,
   (SELECT COUNT(*) FROM checklist_stages s WHERE s.checklist_id=c.id) AS stages,
-  (SELECT COUNT(*) FROM checklist_items i WHERE i.checklist_id=c.id) AS items,
-  (SELECT COUNT(*) FROM checklist_items i WHERE i.checklist_id=c.id AND i.requires_review) AS review_items
+  (SELECT COUNT(*) FROM checklist_items i WHERE i.checklist_id=c.id AND i.assigned_user_id IS NULL) AS items,
+  (SELECT COUNT(*) FROM checklist_items i WHERE i.checklist_id=c.id AND i.assigned_user_id IS NULL AND i.requires_review) AS review_items
 FROM checklists c
 WHERE c.type='common' OR (c.type='professional' AND c.profession='backend')
 ORDER BY c.type;

@@ -13,7 +13,7 @@ export type ServiceRequest = {
   params: Record<string, string>; created_at: string; updated_at: string;
 };
 export type MentorQuestion = {
-  id: string; intern_id: string; intern_name?: string; question: string; context?: string;
+  id: string; intern_id: string; intern_name?: string; redirect_buddy_id?: string; redirect_buddy_name?: string; question: string; context?: string;
   status: 'open' | 'answered'; answer?: string; created_at: string; answered_at?: string;
 };
 export type ActionResult = { action: PendingAction; request?: ServiceRequest; mentor_question?: MentorQuestion };
@@ -24,10 +24,10 @@ export type ChatMessage = {
 export type Hint = { id: string; item_id: string; text: string; read_at: string | null; created_at: string };
 export type MentorDraft = { draft: string; sources: Source[]; confidence: 'grounded' | 'partial' | 'none'; kb_suggestion?: { title: string; text: string } };
 export type ChatMetrics = {
-  questions_total: number; answered_by_bot: number; escalated_to_mentor: number; deflection_rate: number | null;
-  actions_executed: number; estimated_mentor_minutes_saved: number;
+  questions_total: number; answered_by_bot: number; escalated_to_mentor: number; direct_questions: number;
+  actions_executed: number; chat_errors: number;
 };
-export type GapsReport = { total_questions: number; clusters: { label: string; count: number; examples: string[] }[] };
+export type GapsReport = { unavailable_reason?: 'private_questions'; total_questions: number; clusters: { label: string; count: number; examples: string[] }[] };
 export type KbLintReport = { issues: { kind: string; doc_ids: string[]; detail: string }[] };
 export type PageContext = { url: string; title?: string; selection?: string };
 
@@ -109,7 +109,10 @@ export const bot = {
   questions: (token: string, status?: 'open' | 'answered') => request<MentorQuestion[]>(token, `/api/buddy/questions${status ? `?status=${status}` : ''}`),
   draft: (token: string, id: string) => request<MentorDraft>(token, `/api/buddy/questions/${id}/draft`),
   answer: (token: string, id: string, answer: string) => post<MentorQuestion>(token, `/api/buddy/questions/${id}/answer`, { answer }),
-  staffRequests: (token: string) => request<{ request: ServiceRequest; intern_id: string; intern_name: string }[]>(token, '/api/buddy/requests'),
+  staffRequests: (token: string, history?: { limit: number; offset: number }) =>
+    request<{ request: ServiceRequest; intern_id: string; intern_name: string }[]>(token, history
+      ? `/api/buddy/requests?status=history&limit=${history.limit}&offset=${history.offset}`
+      : '/api/buddy/requests?status=pending_approval'),
   decide: (token: string, id: string, status: 'approved' | 'rejected', comment?: string) => post<ServiceRequest>(token, `/api/buddy/requests/${id}/decision`, comment ? { status, comment } : { status }),
   metrics: (token: string) => request<ChatMetrics>(token, '/api/metrics/chat'),
 };

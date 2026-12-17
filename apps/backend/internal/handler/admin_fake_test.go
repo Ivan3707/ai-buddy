@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/nvkmaksim/ai-buddy/backend/internal/handler"
 	"github.com/nvkmaksim/ai-buddy/backend/internal/service"
 )
@@ -20,7 +21,9 @@ type fakeAdmin struct {
 
 func (f fakeAdmin) IsOpenForAll() bool { return f.open }
 
-func (f fakeAdmin) System(context.Context) service.AdminSystem { return service.AdminSystem{} }
+func (f fakeAdmin) System(context.Context, uuid.UUID) service.AdminSystem {
+	return service.AdminSystem{}
+}
 
 func TestAdminRoutesGateWithFakeService(t *testing.T) {
 	passThrough := func(next http.Handler) http.Handler { return next } // no signed-in user in the context
@@ -31,7 +34,7 @@ func TestAdminRoutesGateWithFakeService(t *testing.T) {
 		systemStatus int
 	}{
 		{"teamlead only", false, `"allowed":false`, http.StatusUnauthorized},
-		{"demo open for all", true, `"allowed":true`, http.StatusOK},
+		{"demo open for all", true, `"allowed":false`, http.StatusUnauthorized},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mux := http.NewServeMux()

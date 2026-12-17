@@ -53,6 +53,18 @@ def test_agent_turn_emits_a_form_event(chat_body):
     assert any(t["function"]["name"] == "show_form" for t in llm.turns[0].tools)
 
 
+def test_chat_without_routes_still_offers_personal_forms(chat_body):
+    for form in ("note", "event"):
+        llm = ScriptedLLM(call(form))
+        body = chat_body("Открой форму", allowed_actions=[], buddy_name=None)
+        events = dict(parse_sse(scripted_client(llm).post("/v1/chat/stream", json=body).text))
+        tools = [t["function"] for t in llm.turns[0].tools]
+        assert [t["name"] for t in tools] == ["show_form"]
+        assert tools[0]["parameters"]["properties"]["form"]["enum"] == ["note", "event"]
+        assert events["form"]["form"]["type"] == form
+        assert events["done"]["finish_reason"] == "form_shown"
+
+
 def test_a_forbidden_form_is_dropped(chat_body):
     llm = ScriptedLLM(call("access_request", {"system": "grafana"}))
     body = chat_body("Нужен доступ", allowed_actions=[])

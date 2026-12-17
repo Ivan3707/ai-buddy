@@ -18,7 +18,7 @@ func NewSessionRepository(db *sql.DB) *SessionRepository { return &SessionReposi
 func (r *SessionRepository) Create(ctx context.Context, userID uuid.UUID, secret string, expires time.Time) (uuid.UUID, error) {
 	h := sha256.Sum256([]byte(secret))
 	var id uuid.UUID
-	err := r.db.QueryRowContext(ctx, `INSERT INTO auth_sessions(user_id,token_hash,expires_at) VALUES($1,$2,$3) RETURNING id`, userID, h[:], expires).Scan(&id)
+	err := r.db.QueryRowContext(ctx, `INSERT INTO auth_sessions(user_id,token_hash,expires_at) SELECT id,$2,$3 FROM users WHERE id=$1 AND active FOR SHARE RETURNING id`, userID, h[:], expires).Scan(&id)
 	return id, err
 }
 

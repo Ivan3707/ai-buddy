@@ -1,5 +1,4 @@
 """Mentor and team lead context: the model gets their interns from the backend, and staff data never gets cached."""
-from app.cache import AnswerCache, CachedAnswer, personal_markers
 from app.prompts import build_messages
 from app.schemas import AgentChatRequest
 
@@ -34,11 +33,3 @@ def test_intern_prompt_unchanged_and_has_no_team():
     msgs = build_messages(req, [])
     assert "my_interns" not in msgs[0]["content"].split("<user_context>")[1]
     assert "Сообщение стажёра:" in msgs[-1]["content"]
-
-
-def test_staff_answers_with_intern_names_are_not_cached():
-    req = request("buddy", **TEAM)
-    assert "Алексей Кузнецов" in personal_markers(req)
-    cache = AnswerCache(ttl_s=60)
-    answer = CachedAnswer("У тебя один стажёр, Алексей Кузнецов [1].", [{"id": "doc"}])
-    assert cache.put(("k",), req, answer) is False

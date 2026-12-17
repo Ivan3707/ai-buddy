@@ -1,4 +1,5 @@
 ---
+visibility: public
 id: communication
 title: Коммуникации и встречи
 url: https://wiki.demo.local/process/communication

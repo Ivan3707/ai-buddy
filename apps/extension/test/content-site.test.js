@@ -59,11 +59,12 @@ test('the site asks a question or passes a nudge with buttons', async () => {
 
   ctx.buddy.log.length = 0;
   ctx.posted.length = 0;
-  ctx.fromSite({source: 'ai-buddy-web', op: 'say', text: 'Задача идёт дольше плана', detail: 'на 2 дня', question: 'Как ускориться?', id: 'n1', mood: 'happy'});
+  ctx.fromSite({source: 'ai-buddy-web', op: 'say', text: 'Задача идёт дольше плана', detail: 'на 2 дня', question: 'Как ускориться?', id: 'n1', hintId: 'h1', mood: 'happy'});
   const [kind, text, options] = ctx.buddy.log[0];
   assert.equal(kind, 'say');
   assert.equal(text, 'Задача идёт дольше плана');
   assert.equal(options.detail, 'на 2 дня');
+  assert.equal(options.hintId, 'h1');
   assert.equal(options.queue, true);
   assert.equal(options.ms, 0);
   assert.equal(options.mood, 'happy');

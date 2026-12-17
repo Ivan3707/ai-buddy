@@ -173,6 +173,9 @@ function LlmTab({ token }: { token: string }) {
       {budget && (
         <section className="staff-card admin-block" aria-label="Токены за сутки">
           <h2>Токены за сутки (UTC)</h2>
+          {budget.daily_units_limit != null && budget.daily_units_used != null && (
+            <p>Виртуальный бюджет за сутки с учётом резервов — {budget.daily_units_used.toLocaleString('ru-RU')} из {budget.daily_units_limit.toLocaleString('ru-RU')} ед. Обновляется в 00:00 UTC.</p>
+          )}
           {budget.daily_tokens_limit ? (
             <>
               <p>Потрачено {budget.daily_tokens_used.toLocaleString('ru-RU')} из {budget.daily_tokens_limit.toLocaleString('ru-RU')}</p>
@@ -338,7 +341,7 @@ function QualityTab({ token }: { token: string }) {
               <div><b>{data.down}</b><span>👎 не помогло</span></div>
             </div>
             {data.items.length === 0
-              ? <p className="muted">Комментариев к 👎 пока нет.</p>
+              ? <p className="muted">Личные комментарии к оценкам скрыты.</p>
               : <ul className="admin-checks">{data.items.map(i => <li key={i.message_id}><div><b>{i.comment}</b><small className="muted">{date(i.created_at)}</small></div></li>)}</ul>}
           </>
         )}
@@ -367,7 +370,9 @@ function KbTab({ token }: { token: string }) {
           <button className="pill pill-black pill-sm" disabled={busy === 'lint'} onClick={() => void run('lint')}>{busy === 'lint' ? 'Проверяю (до минуты)…' : 'Линтер: противоречия и устаревшее'}</button>
         </div>
         {error && <p className="notice error" role="alert">{error}</p>}
-        {gaps && (gaps.clusters.length
+        {gaps && (gaps.unavailable_reason === 'private_questions'
+          ? <p className="muted">Личные вопросы стажёров исключены из анализа.</p>
+          : gaps.clusters.length
           ? <ul>{gaps.clusters.map(c => <li key={c.label}><b>{c.label}</b> — {c.count}: <span className="muted">{c.examples.join(' / ')}</span></li>)}</ul>
           : <p className="muted">Эскалированных вопросов пока нет.</p>)}
         {lint && (lint.issues.length

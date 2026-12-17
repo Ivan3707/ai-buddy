@@ -1,11 +1,67 @@
-# API contracts
+# Контракты API
 
-- [`backend.openapi.json`](backend.openapi.json) — HTTP API Go backend for Web and other clients.
-- [`ai.openapi.json`](ai.openapi.json) — HTTP contract used by the backend for AI `/chat` and `/hint`; AI implementation is maintained separately.
-- [`../docs/SDD.md`](../docs/SDD.md) — current backend design and business rules.
+- [Backend](backend.openapi.json) описывает HTTP-запросы сайта и расширения, ответы и события чата.
+- [AI](ai.openapi.json) описывает внутренние вызовы из Go в Python. Для потокового чата клиент вызывает `POST /api/chat/stream`, а backend обращается к `POST /v1/chat/stream`. Для совместимости остаётся пара `POST /api/chat` и `POST /chat`.
+- [Описание системы](../docs/technical/backend.md) поясняет правила предметной области. При изменении API учитывайте, что [генератор](build_contracts.py) формирует часть схем и маршрутов чата.
 
-`GET /health`, `POST /api/auth/login`, and `POST /api/auth/refresh` are public. Every other backend `/api/*` route requires an access Bearer JWT. Role and ownership checks further restrict individual operations; see the SDD and handlers. Logout also requires the refresh token in the JSON body.
+## Сессии и доступ
 
-The client-facing `POST /api/chat` and internal AI `POST /chat` share the `message` request and `answer`/`sources`/`mode` response contract. The backend rejects malformed, blank, or overlong messages with `400` and returns `502` for an unavailable or invalid AI response. The hint worker calls AI `POST /hint` asynchronously; AI errors are retried or handled by a local fallback. `GET /health` is process liveness, not proof of database or AI availability.
+`GET /health` проверяет работу процесса. Доступность БД и AI проверяйте отдельно.
+Без access JWT доступны `POST /api/auth/login`, `/api/auth/refresh` и `/api/auth/link`.
+Последние два требуют `refresh_token`. Операция `link` создаёт отдельную сессию для второго клиента.
+Остальные пути `/api/*` требуют `Authorization: Bearer <JWT>`. Для выхода через `POST /api/auth/logout` передайте также `refresh_token` в теле.
 
-Backend error responses use JSON `{"error":"..."}` with status codes appropriate to each route (`400`, `401`, `403`, `404`, `409`, `500`, `502`, or `503`). AI validation and response codes are defined separately in its contract. Update contracts alongside any incompatible API change.
+[Текущее назначение](../docs/technical/architecture-decisions.md#adr-0004) определяет доступ даже в открытой сессии и при передаче событий чата.
+Наставник проверяет сдачу по `POST /api/buddy/submissions/{submissionID}/review`. Руководитель может читать историю сдач своей команды. Личные диалоги стажёра с AI и закрытые обращения остаются приватными.
+
+При смене наставника покажите стажёру открытый вопрос, контекст и нового получателя.
+После подтверждения отправьте `buddy_id` в `POST /api/questions/{id}/redirect`. При `409` обновите данные и запросите подтверждение заново.
+Без назначенного наставника создание вопроса вернёт `403`. Каждый прямой `POST /api/questions` может создать отдельное обращение.
+
+## Заявки и повторная отправка
+
+| Маршрут | Что передать | Где проверить результат |
+| --- | --- | --- |
+| `POST /api/requests` | `type` (`access_request` для ACC или `leave_request` для ABS), `params` и `idempotency_key`. Отправка формы подтверждает заявку. Без назначенного руководителя сервер вернёт `403`. | `GET /api/requests/{id}` возвращает статус и комментарий к решению, если он есть. |
+| `POST /api/corporate/access-requests` | Для заявки SD стажёр передаёт разрешённый `tool`, обязательный `idempotency_key` и `confirm: true`. | `GET /api/corporate/access-requests/{id}` возвращает статус службы. SD не входит в очередь руководителя. |
+
+Для новой заявки используйте отдельный ключ длиной 8–128 символов. Для ACC/ABS длина считается в кодовых точках Unicode, пробельные символы запрещены. Неверный ключ даёт `422`. Для совместимости ACC/ABS принимают запросы без ключа, но каждая отправка может создать новую запись.
+
+- При потере ответа сохраните поля. Для ручного повтора от имени того же пользователя передайте прежний ключ и неизменные данные. Первая регистрация даёт `201`, повтор — `200` с прежним номером. Для ACC/ABS повтор отражает текущее решение.
+- Другие данные под занятым ключом дают `409`. Для отдельной заявки с изменёнными данными возьмите новый ключ.
+- Для предложенного в чате действия используйте `POST /api/actions/{id}/confirm` или `POST /api/actions/{id}/cancel`. Повтор подтверждения уже созданной заявки возвращает её текущее состояние.
+
+Владелец получает собственную историю через `GET /api/requests`. Только руководитель видит `GET /api/buddy/requests` со всеми ожидающими заявками и последними 100 решениями по умолчанию. Для более ранних решений используйте `status=history`, `offset` и `limit` до 100. При сбое одного источника обозначьте неполноту истории и давность сохранённых статусов. [Номер подтверждает регистрацию, а одобрение ещё не гарантирует выдачу доступа](../docs/technical/architecture-decisions.md#adr-0001).
+
+## События чата и история форм
+
+Обычный вопрос отправляйте без `page_context`. Для передачи материала вкладки покажите снимок пользователю и получите разовое согласие.
+
+Поток SSE начинается с `meta`. Текст в `delta` может быть неполным. При сбое записи пары сообщений или карточки backend откатывает транзакцию и передаёт `error` вместо успешного завершения. При обрыве связи сначала проверьте историю. Повтор вопроса может запустить генерацию ещё раз.
+
+`GET /api/chat/messages?conversation_id=<UUID>` возвращает сообщения от старых к новым. Без параметра открывается последний доступный диалог пользователя.
+
+- С миграции 12 для новых форм ACC/ABS поле `ChatMessage.form` хранит тип и предзаполнение из события `form`. Это исходные значения формы. Правки полей до отправки могут потеряться при перезагрузке.
+- Для связи заявки с сообщением используйте `idempotency_key` вида `form-<message_id>`, где идентификатор взят из сообщения ассистента с формой. После регистрации по этому ключу у того же владельца история возвращает квитанцию `ChatMessage.request` вместо формы.
+- Формы до миграции 12 восстановить нельзя. Миграция 11 закрыла через API доступ к более ранним диалогам с ответами модели, поскольку для них нельзя подтвердить роль на момент ответа. Записи остались в БД.
+
+## Ошибки
+
+HTTP-ошибки backend имеют вид `{"error":"..."}`. Сверяйте коды с конкретной операцией. Например, для черновика ответа наставнику `429` означает лимит генерации, а `502` — недоступность AI. Наставник может ответить вручную.
+
+В открытом SSE-потоке обрабатывайте событие `error` с полями `code` и `message`. Код `llm_unavailable` означает сбой генерации, `ai_unavailable` — недоступность самого AI-сервиса. Возможны также `rate_limited`, `timeout` и `internal`. При сбое генерации покажите полученные источники. [Без AI](../docs/technical/architecture-decisions.md#adr-0002) остаются доступны обычные формы, обращения и разрешённые локальные статьи по известному идентификатору.
+
+## Метрики чата
+
+`GET /api/metrics/chat` доступен наставнику и руководителю по своим стажёрам. Счётчики независимы.
+
+| Поле | Что считается |
+| --- | --- |
+| `questions_total` | Все сохранённые сообщения пользователя, включая подсказки и сообщения без записанного исхода |
+| `answered_by_bot` | Непустые ответы с записанным исходом `answered` |
+| `chat_errors` | Зафиксированные ошибки и прерывания чата |
+| `direct_questions` | Прямые обращения к наставнику без предложения из чата |
+| `escalated_to_mentor` | Подтверждённые обращения по предложению из чата |
+| `actions_executed` | Выполненные действия |
+
+При откате записи вопрос и ответ в счётчики не попадут. По числу успешных ответов нельзя определить, сколько проблем решено или сколько времени сэкономил наставник.

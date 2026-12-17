@@ -1,85 +1,39 @@
 package service
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
+	"log"
+	"time"
+
 	"github.com/google/uuid"
 	"github.com/nvkmaksim/ai-buddy/backend/internal/repository"
-	"io"
-	"log"
-	"net/http"
-	"strings"
-	"time"
 )
 
-const fallbackHint = "Задание заняло больше запланированного времени. Разбейте его на небольшие шаги и обсудите затруднение со своим buddy."
+const hintOffer = "Хотите обсудить следующий шаг с Бади? Можно также обратиться к наставнику."
 
-type HintService struct {
-	repo   hintStore
-	client *http.Client
-	url    string
-}
+type HintService struct{ repo hintStore }
 
 type hintStore interface {
-	EnqueueDue(context.Context) error
-	Claim(context.Context) (*repository.DueHint, error)
-	Resolve(context.Context, uuid.UUID, string, bool) error
+	OfferDue(context.Context, string, *uuid.UUID) error
 	List(context.Context, uuid.UUID) ([]repository.Hint, error)
 	GetByItem(context.Context, uuid.UUID, uuid.UUID) (*repository.Hint, error)
 	MarkRead(context.Context, uuid.UUID, uuid.UUID) error
 }
 
-func NewHintService(repo hintStore, aiURL string) *HintService {
-	return &HintService{repo: repo, client: &http.Client{Timeout: 8 * time.Second}, url: aiURL}
+func NewHintService(repo hintStore) *HintService {
+	return &HintService{repo: repo}
 }
+
+// A timer can offer help. Only the user's chat action may start generation.
 func (s *HintService) Tick(ctx context.Context) error {
-	if err := s.repo.EnqueueDue(ctx); err != nil {
-		return err
-	}
-	for i := 0; i < 10; i++ {
-		due, err := s.repo.Claim(ctx)
-		if err != nil {
-			return err
-		}
-		if due == nil {
-			return nil
-		}
-		body, _ := json.Marshal(map[string]any{"title": due.Title, "description": due.Description, "expected_result": due.Expected, "estimated_minutes": due.Minutes})
-		req, err := http.NewRequestWithContext(ctx, "POST", s.url+"/hint", bytes.NewReader(body))
-		text := ""
-		if err == nil {
-			req.Header.Set("Content-Type", "application/json")
-			var response *http.Response
-			response, err = s.client.Do(req)
-			if err == nil {
-				limited := io.LimitReader(response.Body, 8192)
-				if response.StatusCode == 200 {
-					var value struct {
-						Hint string `json:"hint"`
-					}
-					if json.NewDecoder(limited).Decode(&value) == nil {
-						text = value.Hint
-					}
-				}
-				response.Body.Close()
-			}
-		}
-		text = strings.TrimSpace(text)
-		err = s.repo.Resolve(ctx, due.ID, chooseHint(text), text != "")
-		if err != nil {
-			return err
-		}
-	}
-	return nil
+	return s.repo.OfferDue(ctx, hintOffer, nil)
 }
-func chooseHint(text string) string {
-	if text == "" {
-		return fallbackHint
-	}
-	return text
+
+func (s *HintService) TickTeam(ctx context.Context, lead uuid.UUID) error {
+	return s.repo.OfferDue(ctx, hintOffer, &lead)
 }
+
 func (s *HintService) Run(ctx context.Context) {
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()

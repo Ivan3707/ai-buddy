@@ -13,7 +13,7 @@ import (
 	"github.com/nvkmaksim/ai-buddy/backend/internal/repository"
 )
 
-func TestHintEnqueueAndClaimOnlyOnceIntegration(t *testing.T) {
+func TestHintTimerRecoversLegacyProcessingOnce(t *testing.T) {
 	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("TEST_DATABASE_URL is not set")
@@ -48,30 +48,20 @@ func TestHintEnqueueAndClaimOnlyOnceIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	repo := repository.NewHintRepository(db)
+	if _, err = db.ExecContext(ctx, `INSERT INTO task_hints(progress_id,status) SELECT id,'processing' FROM user_checklist_progress WHERE user_id=$1 AND checklist_item_id=$2`, intern.ID, itemID); err != nil {
+		t.Fatal(err)
+	}
+	worker := NewHintService(repo)
 	for i := 0; i < 2; i++ {
-		if err = repo.EnqueueDue(ctx); err != nil {
+		if err = worker.Tick(ctx); err != nil {
 			t.Fatal(err)
 		}
-	}
-	due, err := repo.Claim(ctx)
-	if err != nil || due == nil {
-		t.Fatalf("first claim: %+v %v", due, err)
-	}
-	again, err := repo.Claim(ctx)
-	if err != nil || again != nil {
-		t.Fatalf("duplicate claim: %+v %v", again, err)
-	}
-	if err = repo.Resolve(ctx, due.ID, "Test hint", true); err != nil {
-		t.Fatal(err)
-	}
-	if err = repo.EnqueueDue(ctx); err != nil {
-		t.Fatal(err)
 	}
 	hints, err := repo.List(ctx, intern.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(hints) != 1 || hints[0].Text != "Test hint" {
+	if len(hints) != 1 || hints[0].Text != hintOffer {
 		t.Fatalf("unexpected hints: %+v", hints)
 	}
 	if _, err = repo.GetByItem(ctx, buddy.ID, itemID); err != repository.ErrNotFound {

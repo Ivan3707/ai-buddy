@@ -12,15 +12,5 @@ func (s *AssistantService) Metrics(ctx context.Context, staff *model.User) (Chat
 	if staff.Role == model.RoleIntern {
 		return m, ErrNotBuddy
 	}
-	m, err := repository.NewAssistantRepository(s.db).Metrics(ctx, staff.ID)
-	if err != nil {
-		return m, err
-	}
-	m.AnsweredByBot = max(m.QuestionsTotal-m.EscalatedToMentor, 0)
-	if m.QuestionsTotal > 0 {
-		rate := float64(int(100*(1-float64(m.EscalatedToMentor)/float64(m.QuestionsTotal)))) / 100
-		m.DeflectionRate = &rate
-	}
-	m.EstimatedMinutesSave = m.AnsweredByBot * minutesPerReply
-	return m, nil
+	return repository.NewAssistantRepository(s.db).Metrics(ctx, staff.ID)
 }

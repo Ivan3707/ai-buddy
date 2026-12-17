@@ -36,3 +36,5 @@ export function fakeFetch(...responses) {
   impl.calls = calls;
   return impl;
 }
+
+export const userToken = sub => 'test.' + Buffer.from(JSON.stringify({sub})).toString('base64url') + '.test';

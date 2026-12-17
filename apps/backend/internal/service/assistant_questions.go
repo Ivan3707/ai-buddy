@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -55,7 +56,7 @@ func (s *AssistantService) Answer(ctx context.Context, staff *model.User, id uui
 	}
 	text := fmt.Sprintf("**Ответ наставника (%s)** на вопрос «%s»:\n\n%s", who, truncate(q.Question, 200), answer)
 	err = withTransaction(ctx, s.db, func(tx *sql.Tx) error {
-		updated, err := repository.NewMentorQuestionRepository(tx).MarkAnswered(ctx, id, answer, now)
+		updated, err := repository.NewMentorQuestionRepository(tx).MarkAnswered(ctx, id, staff.ID, answer, now)
 		if err != nil {
 			return err
 		}
@@ -88,4 +89,32 @@ func (s *AssistantService) Draft(ctx context.Context, staff *model.User, id uuid
 		}
 	}
 	return s.callAI(ctx, http.MethodPost, "/v1/mentor/draft", payload)
+}
+
+var ErrRedirectConflict = errors.New("question or assignment changed")
+
+func (s *AssistantService) RedirectQuestion(ctx context.Context, user *model.User, id, buddy uuid.UUID) error {
+	if user.Role != model.RoleIntern {
+		return ErrNoRecipient
+	}
+	return withTransaction(ctx, s.db, func(tx *sql.Tx) error {
+		current, err := repository.NewAssistantRepository(tx).Recipient(ctx, user.ID, model.RoleBuddy)
+		if errors.Is(err, repository.ErrNotFound) {
+			return ErrRedirectConflict
+		}
+		if err != nil {
+			return err
+		}
+		if current.ID != buddy {
+			return ErrRedirectConflict
+		}
+		updated, err := repository.NewMentorQuestionRepository(tx).Redirect(ctx, user.ID, id, buddy)
+		if err != nil {
+			return err
+		}
+		if !updated {
+			return ErrRedirectConflict
+		}
+		return nil
+	})
 }

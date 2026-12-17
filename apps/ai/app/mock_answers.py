@@ -113,7 +113,7 @@ def staff_summary(ctx: UserContext) -> str:
     if ctx.open_mentor_questions:
         todo.append(f"ответить на вопросы стажёров ({len(ctx.open_mentor_questions)}) в разделе «Вопросы»")
     if ctx.pending_approvals:
-        todo.append(f"согласовать заявки ({len(ctx.pending_approvals)}) в разделе «Заявки»")
+        todo.append(f"согласовать заявки ({ctx.pending_approvals_total or len(ctx.pending_approvals)}) в разделе «Заявки»")
     if todo:
         lines += ["", "Что сделать: " + "; ".join(todo) + "."]
     return "\n".join(lines)
@@ -123,7 +123,10 @@ def approvals(ctx: UserContext) -> str:
     items = ctx.pending_approvals or []
     if not items:
         return "Заявок, которые ждут твоего согласования, нет."
-    lines = [f"Ждут твоего согласования: {len(items)}."]
+    total = ctx.pending_approvals_total or len(items)
+    lines = [f"Ждут твоего согласования: {total}."]
+    if total > len(items):
+        lines.append(f"Показано: {len(items)}.")
     lines += [f"• {a.intern}: {a.number} ({REQUEST_KIND.get(a.type, a.type)})" for a in items]
     lines.append("Открыть и согласовать их можно в разделе «Заявки».")
     return "\n".join(lines)
@@ -142,6 +145,8 @@ def mentor_questions(ctx: UserContext) -> str:
 def my_requests(ctx: UserContext) -> str:
     lines = _requests(ctx)
     if not lines:
+        if "leave_request" not in ctx.allowed_actions:
+            return "Открытых заявок у тебя нет."
         return "Открытых заявок у тебя нет. Оформить новую можно прямо здесь: например, «оформи отгул на пятницу»."
     return "Твои заявки:\n" + "\n".join(lines)
 
@@ -151,12 +156,14 @@ def task_help(ctx: UserContext, title: str) -> str:
     if task is None:
         return f"Не нашёл у тебя задачу «{title}». Открой раздел «Задачи» и спроси меня ещё раз оттуда."
     lines = [f"Задача {_task_line(task)}."]
+    if task.status in ("on_review", "completed"):
+        return lines[0]
     if task.description:
         lines.append(f"Что нужно сделать: {task.description}")
     if task.requires_result:
         lines.append("Когда закончишь, отправь результат на проверку наставнику прямо на карточке задачи.")
-    lines.append("Начни с первого пункта описания. Если что-то непонятно, задай вопрос здесь — найду ответ в базе"
-                 " знаний или передам его наставнику.")
+    lines.append("Если что-то непонятно, спроси меня по теме задания. Могу объяснить теорию и найти ссылки в базе"
+                 " знаний.")
     return "\n".join(lines)
 
 
@@ -169,7 +176,9 @@ def answer(req: AgentChatRequest) -> str | None:
     if m := TASK_HELP.search(req.message):
         return task_help(ctx, m.group(1)) + NOTE
     if REQUESTS.search(msg) and REQUEST_ASK.search(msg):
-        return (approvals(ctx) if ctx.role == "teamlead" and ctx.pending_approvals is not None else my_requests(ctx)) + NOTE
+        if ctx.role == "teamlead" and ("согласован" in msg or "ждут" in msg):
+            return approvals(ctx) + NOTE
+        return my_requests(ctx) + NOTE
     if staff and QUESTIONS.search(msg) and QUESTIONS_ASK.search(msg) and ctx.open_mentor_questions is not None:
         return mentor_questions(ctx) + NOTE
     if SUMMARY.search(msg):

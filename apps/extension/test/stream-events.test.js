@@ -78,16 +78,18 @@ test('malformed action, sources and data are ignored', () => {
 test('error event finishes the stream; later events are ignored', () => {
   const state = run([
     ev('delta', {text: 'частично'}),
-    ev('error', {code: 'rate_limited', message: 'slow down'}),
+    ev('error', {code: 'rate_limited', message: 'Повторите через минуту.'}),
     ev('delta', {text: 'лишнее'}),
     ev('done', {}),
   ]);
   assert.equal(state.text, 'частично');
-  assert.deepEqual(state.error, {code: 'rate_limited', message: 'Слишком много запросов. Подождите немного.'});
+  assert.deepEqual(state.error, {code: 'rate_limited', message: 'Повторите через минуту.'});
   assert.equal(state.finishReason, null);
 });
 
 test('errorFrom maps known codes and keeps the server message for unknown ones', () => {
+  assert.match(errorFrom('ai_unavailable').message, /AI-сервис/);
+  assert.match(errorFrom('llm_unavailable').message, /Модель/);
   assert.equal(errorFrom('timeout').message, 'AI не ответил вовремя.');
   assert.deepEqual(errorFrom('weird', 'Сервер занят'), {code: 'internal', message: 'Сервер занят'});
   assert.deepEqual(errorFrom(undefined, ''), {code: 'internal', message: 'Внутренняя ошибка сервиса.'});
@@ -106,7 +108,7 @@ test('failureCode maps thrown errors', () => {
   assert.equal(failureCode({name: 'StreamIdleTimeoutError'}), 'timeout');
   assert.equal(failureCode({name: 'TimeoutError'}), 'timeout');
   assert.equal(failureCode({status: 429}), 'rate_limited');
-  assert.equal(failureCode({status: 502}), 'llm_unavailable');
+  assert.equal(failureCode({status: 502}), 'ai_unavailable');
   assert.equal(failureCode({status: 400}), 'internal');
   assert.equal(failureCode(new TypeError('Failed to fetch')), 'network');
   assert.equal(failureCode(undefined), 'network');
@@ -138,4 +140,11 @@ test('legacy response is converted to the same events', () => {
   assert.equal(empty.text, '');
   assert.equal(empty.mode, 'mock');
   assert.deepEqual(empty.sources, []);
+});
+
+test('a failed save explains how to retry', () => {
+  const message = 'Не удалось сохранить ответ. Проверьте историю и повторите вопрос.';
+  const state = run([ev('error', {code: 'internal', message})]);
+  assert.equal(state.error.message, message);
+  assert.equal(state.finished, true);
 });

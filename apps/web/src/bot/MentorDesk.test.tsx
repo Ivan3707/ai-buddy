@@ -16,6 +16,19 @@ beforeEach(() => {
 });
 
 describe('вопросы стажёров', () => {
+  it('показывает события без оценки решения вопроса или экономии', async () => {
+    api.metrics.mockResolvedValue({
+      questions_total: 9, answered_by_bot: 5, chat_errors: 1,
+      direct_questions: 2, escalated_to_mentor: 3, actions_executed: 6,
+    });
+    render(<MentorDesk token="t" />);
+    expect((await screen.findByText('ответов бота')).parentElement).toHaveTextContent('5');
+    expect(screen.getByText('ошибок чата').parentElement).toHaveTextContent('1');
+    expect(screen.getByText('прямых вопросов наставнику').parentElement).toHaveTextContent('2');
+    expect(screen.getByText('подтверждённых передач из чата').parentElement).toHaveTextContent('3');
+    expect(screen.queryByText(/закрыл сам|без наставника|сэкономлено|%|мин$/)).toBeNull();
+  });
+
   it('наставник отвечает сам кнопкой «Ответить»', async () => {
     render(<MentorDesk token="t" />);
     expect(await screen.findByRole('button', { name: /AI-черновик ответа/ })).toBeInTheDocument();

@@ -2,6 +2,8 @@
 // sources and the document reader, page context and the selection hint. Driven like a user would, in jsdom.
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, mock, test } from 'node:test';
+import { createGateway } from '../lib/gateway.js';
+import { userToken, fakeFetch, jsonResponse, sseResponse } from './helpers.js';
 import { flush } from './dom.js';
 import { key, mountWidget, page, pointer, submit, tick } from './widget-harness.js';
 
@@ -104,7 +106,7 @@ test('a streamed answer: status, markdown text, sources, feedback; the mood foll
   await w.open();
   await w.send('Привет');
   const s = w.lastStream();
-  assert.deepEqual(s.payload, {op: 'chat', message: 'Привет', pageContext: null});
+  assert.deepEqual(s.payload, {op: 'chat', userId: 'u1', message: 'Привет', pageContext: null});
   assert.equal(w.$('.msg.user').textContent, 'Привет');
   assert.equal(w.$('.send').disabled, true);
 
@@ -144,6 +146,20 @@ test('a streamed answer: status, markdown text, sources, feedback; the mood foll
   assert.equal(w.$('.send').disabled, false);
   await tick(1600);
   assert.equal(w.$('.char').dataset.mood, 'idle');
+});
+
+test('chat explains a generation budget limit separately from a frequency limit', async () => {
+  const budget = 'Дневной бюджет исчерпан. Поиск и статьи доступны.';
+  const frequency = 'Повторите через минуту.';
+  const limited = message => sseResponse([['error', {code: 'rate_limited', message}]]);
+  const fetchImpl = fakeFetch(limited(budget), limited(frequency), limited('  '));
+  const gateway = createGateway({baseUrl: '', auth: {token: async () => userToken('u1')}, store: {get: async () => null}, fetchImpl});
+  const w = await mount({env: {stream: gateway.stream}});
+  await w.open();
+  for (const explanation of [budget, frequency, 'Слишком много запросов. Подождите немного.']) {
+    await w.send('Как взять задачу?');
+    assert.equal(w.$$('.msg.bot .err').at(-1).textContent, explanation);
+  }
 });
 
 test('empty and failed answers', async () => {
@@ -310,7 +326,7 @@ test('action card: cancel, no answer from the server, and a card that is already
 
 test('forms asked by the assistant: prefilled, validated by the server, sent, closed', async () => {
   const answers = {
-    'request-create': [{error: 'Дата в прошлом'}, {request: {id: 'r7', number: 'REQ-7'}}, {request: {id: 'r8', number: 'REQ-8'}}],
+    'request-create': [{error: 'Дата в прошлом'}, {request: {id: 'r7', number: 'REQ-7', status: 'pending_approval'}}, {request: {id: 'r8', number: 'REQ-8'}}],
     'note-save': [{note: {id: 'n1'}}],
     'event-create': [undefined, {event: {id: 'e1'}}],
     'question-create': [{question: {id: 'q1'}}],
@@ -335,12 +351,15 @@ test('forms asked by the assistant: prefilled, validated by the server, sent, cl
   submit(f);
   assert.equal(leave.querySelector('.bar .muted').textContent, 'Отправляю…');
   await flush();
-  assert.deepEqual(w.calls.at(-1), {op: 'request-create', type: 'leave_request', params: {kind: 'vacation', date_from: '2026-12-01', date_to: '2026-12-01', comment: 'семья'}});
+  const retryKey = w.calls.at(-1).idempotencyKey;
+  assert.match(retryKey, /^[a-z0-9-]{8,128}$/i);
+  assert.deepEqual(w.calls.at(-1), {op: 'request-create', userId: 'u1', idempotencyKey: retryKey, type: 'leave_request', params: {kind: 'vacation', date_from: '2026-12-01', date_to: '2026-12-01', comment: 'семья'}});
   assert.equal(leave.querySelector('.bar .muted').textContent, 'Дата в прошлом');
   assert.equal(leave.querySelector('button.primary').disabled, false);
   submit(f);
   await flush();
-  assert.equal(leave.querySelector('.result').textContent, 'Заявка REQ-7 создана, статус: на согласовании.');
+  assert.equal(w.calls.at(-1).idempotencyKey, retryKey);
+  assert.equal(leave.querySelector('.result').textContent, 'Заявка REQ-7 на согласовании.');
   assert.equal(leave.querySelector('.portal-link').href, 'https://portal/assistant/r7');
   assert.equal(leave.querySelector('form'), null);
 
@@ -357,7 +376,7 @@ test('forms asked by the assistant: prefilled, validated by the server, sent, cl
   const note = await formFor({type: 'note', prefill: {title: 'Идея'}});
   submit(note.querySelector('form'));
   await flush();
-  assert.deepEqual(w.calls.at(-1), {op: 'note-save', title: 'Идея', content: ''});
+  assert.deepEqual(w.calls.at(-1), {op: 'note-save', userId: 'u1', title: 'Идея', content: ''});
   assert.equal(note.querySelector('.result').textContent, 'Заметка сохранена (вкладка «Заметки»).');
   assert.equal(note.querySelector('.portal-link'), null);
 
@@ -375,7 +394,7 @@ test('forms asked by the assistant: prefilled, validated by the server, sent, cl
   const mentor = await formFor({type: 'mentor_question', prefill: {question: 'Кто ревьюит?'}});
   submit(mentor.querySelector('form'));
   await flush();
-  assert.deepEqual(w.calls.at(-1), {op: 'question-create', question: 'Кто ревьюит?'});
+  assert.deepEqual(w.calls.at(-1), {op: 'question-create', userId: 'u1', question: 'Кто ревьюит?'});
   assert.equal(mentor.querySelector('.result').textContent, 'Вопрос передан наставнику.');
 
   const closed = await formFor({type: 'note'});
@@ -454,7 +473,7 @@ test('suggestions: Enter on the empty field asks the shown question from the kno
   input.value = '';
   key(input, 'Enter');
   await flush();
-  assert.deepEqual(w.calls.find(c => c.op === 'hint-turn'), {op: 'hint-turn', question: 'Где взять VPN?'});
+  assert.deepEqual(w.calls.find(c => c.op === 'hint-turn'), {op: 'hint-turn', userId: 'u1', question: 'Где взять VPN?'});
   assert.equal(w.streams.length, 0, 'the model is not asked');
   const bot = w.$('.msg.bot');
   assert.equal(bot.querySelector('.text').textContent, 'Ответ из базы: поставьте клиент');
@@ -462,14 +481,14 @@ test('suggestions: Enter on the empty field asks the shown question from the kno
   assert.ok(bot.querySelector('.fb'));
   w.api.close();
 
-  // no hint for the question: the model answers it instead
+  // A failed hint must not silently start a paid generation.
   w.$('.clear').click();
   await flush();
   await w.open();
   await w.send('где взять vpn?');
-  assert.equal(w.streams.length, 1);
+  assert.equal(w.streams.length, 0);
   assert.equal(w.$$('.msg.user').length, 1);
-  assert.equal(w.lastStream().payload.message, 'где взять vpn?');
+  assert.match(w.$('.msg.bot .err').textContent, /подсказку/);
   // suggestions are loaded once
   assert.equal(w.calls.filter(c => c.op === 'suggestions').length, 1);
 });
@@ -623,16 +642,52 @@ test('without the extension the site shows a sign and the install steps', async 
   assert.equal(node.querySelector('.install-link').href, 'https://example.com/install');
 });
 
-test('page context goes along only when the question is about the page, never with a password field', async () => {
-  document.body.innerHTML = `<main>${'Регламент деплоя. '.repeat(30)}</main><footer>подвал</footer>`;
+test('a routine question on a work site sends no page data to chat', async () => {
+  sessionStorage.clear();
+  document.title = 'Jira board';
+  document.body.innerHTML = '<main>private sample</main>';
   const w = await mount();
+  await tick(1200);
   await w.open();
-  await w.send('Как дела?');
+  await w.send('Как взять задачу?');
   assert.equal(w.lastStream().payload.pageContext, null);
   w.lastStream().view({finished: true, mood: 'idle', text: 'ok'});
-
   await w.send('Что тут написано?');
+  assert.equal(w.lastStream().payload.pageContext, null);
+  w.lastStream().view({finished: true, mood: 'idle', text: 'ok'});
+  page.select('Случайно выделенный текст');
+  pointer(document.body, 'mouseup');
+  await tick(0);
+  await w.send('Какие документы нужны?');
+  assert.equal(w.lastStream().payload.pageContext, null);
+});
+
+test('preview shows the exact snapshot, cancel preserves the question and consent applies once', async () => {
+  const text = 'Регламент деплоя. '.repeat(30).trim();
+  document.body.innerHTML = '<main>' + text + '</main><footer>подвал</footer>';
+  const w = await mount();
+  await w.open();
+  const input = w.$('.composer textarea');
+  input.value = 'Что тут написано?';
+  w.$('.page-review').click();
+  assert.equal(w.streams.length, 0);
+  assert.ok(visible(w.$('.page-preview')));
+  submit(w.$('.composer'));
+  assert.equal(w.streams.length, 0);
+  assert.equal(w.$('.page-data').textContent, 'Адрес: https://intranet.example.com/page\nЗаголовок: Портал\nТекст: ' + text);
+  w.$('.page-cancel').click();
+  assert.equal(input.value, 'Что тут написано?');
+  assert.equal(w.streams.length, 0);
+  assert.equal(w.$('.page-preview').hidden, true);
+
+  w.$('.page-review').click();
+  document.querySelector('main').textContent = 'replacement';
+  document.title = 'new title';
+  w.$('.page-confirm').click();
+  w.$('.page-confirm').click();
+  assert.equal(w.streams.length, 1);
   const ctx = w.lastStream().payload.pageContext;
+  assert.equal(ctx.text, text);
   assert.equal(ctx.url, 'https://intranet.example.com/page');
   assert.equal(ctx.title, 'Портал');
   assert.match(ctx.text, /^Регламент деплоя\./);
@@ -640,10 +695,16 @@ test('page context goes along only when the question is about the page, never wi
   assert.equal(w.$$('.msg.user .ctx').at(-1).textContent, '📄 с учётом страницы');
   w.lastStream().view({finished: true, mood: 'idle', text: 'ok'});
 
-  // a work tool page always goes along; a short main falls back to the whole body; long text is cut
+  await w.send('Что тут написано?');
+  assert.equal(w.lastStream().payload.pageContext, null);
+  w.lastStream().view({finished: true, mood: 'idle', text: 'ok'});
+
+  // a short main falls back to the whole body; long text is cut
   document.title = 'Jira board';
   document.body.innerHTML = `<main>коротко</main><div>${'x'.repeat(6000)}</div>`;
-  await w.send('Как взять задачу?');
+  input.value = 'Как взять задачу?';
+  w.$('.page-review').click();
+  w.$('.page-confirm').click();
   const big = w.lastStream().payload.pageContext;
   assert.equal(big.title, 'Jira board');
   assert.equal(big.text.length, 5501);
@@ -652,7 +713,9 @@ test('page context goes along only when the question is about the page, never wi
 
   document.title = '';
   document.body.innerHTML = '<form><input type="password"></form>';
-  await w.send('а здесь?');
+  input.value = 'а здесь?';
+  w.$('.page-review').click();
+  w.$('.page-confirm').click();
   const secret = w.lastStream().payload.pageContext;
   assert.deepEqual(secret, {url: 'https://intranet.example.com/page'});
 });
@@ -660,6 +723,7 @@ test('page context goes along only when the question is about the page, never wi
 test('a host without page context never sends the page', async () => {
   const w = await mount({features: {pageContext: false}});
   await w.open();
+  assert.equal(w.$('.page-review').hidden, true);
   await w.send('что тут?');
   assert.equal(w.lastStream().payload.pageContext, null);
   page.select('выделенный длинный текст');
@@ -693,10 +757,14 @@ test('selection: a chip; every 15th selection offers help; after trying once the
   w.$('.bubble-actions button').click();
   await flush();
   assert.equal(w.api.isOpen(), true);
+  assert.equal(w.streams.length, 0);
+  assert.match(w.$('.page-data').textContent, /Длинный выделенный текст/);
+  w.$('.page-confirm').click();
   const s = w.lastStream();
   assert.equal(s.payload.message, 'Это ещё актуально?');
+  assert.equal(s.payload.pageContext.text, undefined);
   assert.match(s.payload.pageContext.selection, /^Длинный выделенный текст/);
-  assert.equal(w.$('.msg.user .ctx').textContent, '📄 страница + выделенный текст');
+  assert.equal(w.$('.msg.user .ctx').textContent, '📄 выделенный текст');
   assert.equal(w.data.get('buddySelTried'), true);
   assert.equal(w.$('.chip').hidden, true, 'the selection is used once');
 
@@ -765,6 +833,9 @@ test('page hint: shown once per page in this tab, its question goes with the pag
   assert.equal(sessionStorage.getItem('aiBuddyHint:/page'), '1');
   w.$('.bubble-actions button').click();
   await flush();
+  assert.equal(w.streams.length, 0);
+  assert.match(w.$('.page-data').textContent, /Портал/);
+  w.$('.page-confirm').click();
   const s = w.lastStream();
   assert.equal(s.payload.message, 'Что тут смотреть?');
   assert.equal(s.payload.pageContext.url, 'https://intranet.example.com/page');
@@ -805,10 +876,12 @@ test('request status changes are told in a queued bubble, after the chat is clos
   await tick(20000);
   assert.equal(w.ops().filter(op => op === 'requests').length, 2);
   assert.equal(w.$('.bubble').hidden, true, 'waits while the chat is open');
+  assert.equal(w.ops().filter(op => op === 'request-shown').length, 1);
   w.api.close();
   await tick(400);
   assert.equal(w.$('.bubble').hidden, false);
   assert.equal(w.$('.bubble-text').textContent, 'Заявка REQ-2: отклонена');
+  assert.equal(w.ops().filter(op => op === 'request-shown').length, 2);
   assert.equal(w.$('.char').dataset.mood, 'sad');
   w.$('.bubble').click();
   await flush();
@@ -871,7 +944,7 @@ test('mentor question card: «Редактировать» cancels the proposal 
   form.querySelector('textarea').value = 'Можно ли приходить в офис с собакой?';
   submit(form);
   await flush();
-  assert.deepEqual(w.calls.at(-1), {op: 'question-create', question: 'Можно ли приходить в офис с собакой?'});
+  assert.deepEqual(w.calls.at(-1), {op: 'question-create', userId: 'u1', question: 'Можно ли приходить в офис с собакой?'});
   assert.equal(w.$('.form-card .result').textContent, 'Вопрос передан наставнику.');
 });
 
@@ -881,4 +954,247 @@ test('cards of other actions have no «Редактировать»', async () =
   await w.send('оформи отгул');
   w.lastStream().view({finished: true, mood: 'waiting', card: pendingCard('a4')});
   assert.deepEqual([...w.$$('.card .row button')].map(b => b.textContent), ['Подтвердить', 'Отменить']);
+});
+
+test('missing recipients block chat forms and pending cards but keep cancellation', async () => {
+  const w = await mount({handlers: {session: {authenticated: true, user: {id: 'x', canRequest: false, canAsk: false}}}});
+  await w.open();
+  for (const type of ['mentor_question', 'leave_request', 'access_request']) {
+    const reason = type === 'mentor_question' ? /не назначен наставник/i : /не назначен руководитель/i;
+    await w.send('форма');
+    w.lastStream().view({finished: true, form: {type}});
+    const box = w.$$('.form-card').at(-1);
+    assert.match(box.textContent, reason);
+    assert.equal(box.querySelector('form'), null);
+    await w.send('карточка');
+    w.lastStream().view({finished: true, card: pendingCard('a', {type})});
+    const card = w.$$('.card').at(-1);
+    assert.match(card.textContent, reason);
+    assert.equal(card.querySelector('button.primary').disabled, true);
+    assert.match(card.textContent, /Отменить/);
+  }
+});
+
+test('chat requests keep independent retry keys and change key when edited', async () => {
+  const w = await mount({handlers: {'request-create': async () => { throw new TypeError('lost'); }}});
+  await w.open();
+  const keys = [];
+  for (let i = 0; i < 2; i++) {
+    await w.send('форма');
+    w.lastStream().view({finished: true, form: {type: 'access_request', prefill: {resource: 'billing', justification: 'работа'}}});
+    const form = w.$$('.chat-form').at(-1);
+    submit(form);
+    await flush();
+    const key = w.calls.at(-1).idempotencyKey;
+    assert.match(key, /^[a-z0-9-]{8,128}$/i);
+    keys.push(key);
+    assert.equal(form.resource.value, 'billing');
+    submit(form);
+    await flush();
+    assert.equal(w.calls.at(-1).idempotencyKey, key);
+    form.resource.value = 'docs';
+    submit(form);
+    await flush();
+    assert.notEqual(w.calls.at(-1).idempotencyKey, key);
+  }
+  assert.notEqual(keys[0], keys[1]);
+  assert.equal(w.ops().filter(op => op === 'request-create').length, 6);
+});
+
+for (const [status, label, tone] of [['approved', 'согласована', 'success'], ['rejected', 'отклонена', 'error']]) {
+  test(`retry after lost confirmation shows the current ${status} decision in the card`, async () => {
+    const request = {id: 'r1', number: 'ACC-7', status, decision_comment: 'Уточнение <b>по проекту</b>'};
+    const fetchImpl = fakeFetch(new TypeError('lost'), jsonResponse({action: {status: 'executed'}, request}));
+    const gateway = createGateway({baseUrl: '', auth: {token: async () => 'tok'}, fetchImpl});
+    const w = await mount({handlers: {confirm: gateway.call}, env: {portalUrl: (_, id) => `https://portal/${id}`}});
+    await w.open();
+    await w.send('Доступ');
+    w.lastStream().view({finished: true, card: pendingCard('a1', {type: 'access_request', title: 'Доступ'})});
+    const confirm = w.$('.card button.primary');
+    confirm.click();
+    await flush();
+    confirm.click();
+    await flush();
+    assert.deepEqual(fetchImpl.calls.map(c => c.url), ['/api/actions/a1/confirm', '/api/actions/a1/confirm']);
+    const result = w.$('.card .result');
+    assert.equal(result.dataset.tone, tone);
+    assert.ok(result.textContent.includes(label));
+    assert.match(result.textContent, /ACC-7/);
+    assert.doesNotMatch(result.textContent, /создана|на согласовании|доступ (выдан|предоставлен)/i);
+    assert.ok(result.textContent.includes(request.decision_comment));
+    assert.equal(result.querySelector('b'), null);
+    assert.equal(w.$('.card .portal-link').href, 'https://portal/r1');
+  });
+}
+
+for (const [type, status, label, tone] of [
+  ['access_request', 'approved', 'ACC-1 согласована', 'success'],
+  ['leave_request', 'rejected', 'ABS-1 отклонена', 'error'],
+]) {
+  test(`chat form retry reflects ${status} after losing the first response`, async () => {
+    const request = {number: type === 'access_request' ? 'ACC-1' : 'ABS-1', status, decision_comment: 'Ответ руководителя'};
+    const fetchImpl = fakeFetch(new TypeError('lost'), jsonResponse(request));
+    const gateway = createGateway({baseUrl: '', auth: {token: async () => userToken('u1')}, fetchImpl});
+    const w = await mount({handlers: {'request-create': gateway.call}});
+    await w.open();
+    await w.send('форма');
+    w.lastStream().view({finished: true, form: {type, prefill: {resource: 'billing', justification: 'работа'}}});
+    const form = w.$('.chat-form');
+    submit(form);
+    await flush();
+    submit(form);
+    await flush();
+    assert.deepEqual(fetchImpl.calls[1].body, fetchImpl.calls[0].body);
+    const result = w.$('.form-card .result');
+    assert.ok(result.textContent.includes(label), result.textContent);
+    assert.ok(result.textContent.includes(request.decision_comment));
+    assert.doesNotMatch(result.textContent, /создана|на согласовании|доступ выдан/i);
+    assert.equal(result.dataset.tone, tone);
+  });
+}
+
+test('a change of account clears history, input, selection, queue and late stream updates', async () => {
+  const w = await mount();
+  await w.open();
+  await w.send('old message');
+  await w.send('queued');
+  const stream = w.lastStream();
+  page.select('old selection sample');
+  pointer(document.body, 'mouseup');
+  await tick(0);
+  w.$('.composer textarea').value = 'old draft';
+  w.handlers.session = {authenticated: true, user: {id: 'u2'}};
+  await w.api.refresh();
+  assert.ok(stream.aborted);
+  stream.view({finished: true, text: 'old answer'});
+  assert.equal(w.streams.length, 1);
+  assert.equal(w.$('.msg'), null);
+  assert.equal(w.$('.composer textarea').value, '');
+  assert.equal(w.$('.chip').hidden, true);
+  await w.send('new question');
+  assert.equal(w.lastStream().payload.userId, 'u2');
+});
+
+test('confirmation before the SSO notification cannot send the preview with a new token', async () => {
+  const fetchImpl = fakeFetch(sseResponse([['done', {}]]));
+  const gateway = createGateway({baseUrl: '', auth: {token: async () => userToken('u2')}, store: {get: async () => null}, fetchImpl});
+  const w = await mount({env: {stream: gateway.stream}});
+  await w.open();
+  w.$('.composer textarea').value = 'private question';
+  w.$('.page-review').click();
+  w.$('.page-confirm').click();
+  await flush();
+  assert.equal(fetchImpl.calls.length, 0);
+});
+
+test('refresh discards an account-bound page preview even if the old button is clicked', async () => {
+  const w = await mount();
+  await w.open();
+  w.$('.composer textarea').value = 'old draft';
+  w.$('.page-review').click();
+  assert.ok(visible(w.$('.page-preview')));
+  w.handlers.session = {authenticated: true, user: {id: 'u2'}};
+  await w.api.refresh();
+  assert.equal(w.$('.page-preview').hidden, true);
+  assert.equal(w.$('.page-data').textContent, '');
+  w.$('.composer textarea').value = 'new draft';
+  w.$('.page-confirm').click();
+  assert.equal(w.streams.length, 0);
+});
+
+test('the widget queues every simultaneous request decision', async () => {
+  const w = await mount({handlers: {requests: {changes: [
+    {text: 'ACC-1 согласована', status: 'approved'},
+    {text: 'SD-2 отклонена', status: 'rejected'},
+  ]}}});
+  await tick(20000);
+  assert.match(w.$('.bubble-text').textContent, /ACC-1/);
+  w.$('.bubble-x').click();
+  await tick(400);
+  assert.match(w.$('.bubble-text').textContent, /SD-2/);
+});
+
+test('reload reads only the stored dialog, shows current decisions and never resends', async () => {
+  let cid = 'c1';
+  const store = {get: async () => cid, remove: async () => { cid = null; }};
+  const action = {id: 'a', type: 'leave_request', summary: 'Отгул', status: 'executed'};
+  const fetchImpl = fakeFetch(jsonResponse({conversation_id: cid, messages: [
+    {role: 'user', content: 'Отгул 🌿'},
+    {role: 'assistant', id: 'm', content: 'Ответ', action, request: {id: 'r', number: 'ABS-1', status: 'approved', decision_comment: 'Согласовано'}},
+    {role: 'assistant', id: 'm2', content: 'Уточнение', action: {...action, id: 'b', status: 'pending'}},
+  ]}));
+  const gateway = createGateway({baseUrl: '', auth: {token: async () => userToken('u1')}, store, fetchImpl});
+  const w = await mount({handlers: {history: gateway.call, 'new-dialog': gateway.call}});
+  await w.open();
+  assert.equal(w.$('.msg.user')?.textContent, 'Отгул 🌿');
+  assert.match(w.$('.card .result').textContent, /ABS-1.*Согласовано/);
+  assert.equal(w.$$('.card .primary').length, 1);
+  w.api.close();
+  await w.open();
+  assert.equal(w.$$('.card').length, 2);
+  w.$('.clear').click();
+  await flush();
+  w.api.close();
+  await w.open();
+  assert.equal(w.$$('.msg').length, 0);
+  assert.deepEqual(fetchImpl.calls.map(c => [c.init.method || 'GET', c.url]), [['GET', '/api/chat/messages?conversation_id=c1']]);
+  assert.equal(w.streams.length, 0);
+});
+
+test('history restores unsent forms with a stable key and replaces submitted ones with receipts', async () => {
+  const store = {get: async () => 'c1'};
+  const fetchImpl = fakeFetch(jsonResponse({conversation_id: 'c1', messages: [
+    {role: 'assistant', id: 'm101', content: 'Выберите даты', feedback: {}, form: {type: 'leave_request'}},
+    {role: 'assistant', id: 'm102', content: 'Выберите даты', request: {number: 'ABS-2', status: 'approved'}},
+  ]}));
+  const gateway = createGateway({baseUrl: '', auth: {token: async () => userToken('u1')}, store, fetchImpl});
+  const w = await mount({handlers: {history: gateway.call, 'request-create': {error: 'offline'}}});
+  await w.open();
+  assert.equal(w.$$('.chat-form').length, 1);
+  assert.match(w.$('.log').textContent, /ABS-2/);
+  assert.equal(w.ops().includes('request-create'), false);
+  submit(w.$('.chat-form'));
+  await flush();
+  assert.equal(w.calls.at(-1).idempotencyKey, 'form-m101');
+});
+
+test('task hint queued behind chat is checked at display, without losing the next bubble', async () => {
+  const handlers = {'task-hint': {active: true}};
+  const w = await mount({handlers});
+  await w.open();
+  const old = w.api.say('Completed', {queue: true, hintId: 'old'});
+  void w.api.say('Active', {queue: true, hintId: 'new'});
+  w.handlers['task-hint'] = m => ({active: m.id === 'new'});
+  w.api.close();
+  await tick(401);
+  assert.equal(w.$('.bubble-text').textContent, 'Active');
+  await old;
+});
+
+test('decisions wait for foreground and skip receipts already displayed by another tab', async () => {
+  let reply;
+  const w = await mount({handlers: {
+    requests: () => new Promise(resolve => { reply = resolve; }),
+    'request-unread': m => ({active: m.number === 'B'}),
+  }});
+  await tick(20000);
+  Object.defineProperty(document, 'hidden', {value: true, configurable: true});
+  try {
+    reply({changes: ['A', 'B'].map(number => ({number, status: 'approved', userId: 'u1', text: number}))});
+    await flush();
+    assert.equal(w.ops().includes('request-shown'), false);
+  } finally { delete document.hidden; }
+  document.dispatchEvent(new Event('visibilitychange'));
+  await flush();
+  assert.deepEqual(w.calls.filter(c => c.op === 'request-shown').map(c => c.number), ['B']);
+});
+
+test('task hint survives a temporary failure during the last check', async () => {
+  const w = await mount({handlers: {'task-hint': {retry: true}}});
+  void w.api.say('Later', {queue: true, hintId: 'h'});
+  await flush();
+  assert.ok(w.$('.bubble').hidden);
+  w.handlers['task-hint'] = {active: true};
+  await tick(20000);
+  assert.equal(w.$('.bubble-text').textContent, 'Later');
 });

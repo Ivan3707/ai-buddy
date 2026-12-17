@@ -1,4 +1,5 @@
 ---
+visibility: public
 id: onboarding-plan
 title: План стажировки
 url: https://wiki.demo.local/onboarding/plan

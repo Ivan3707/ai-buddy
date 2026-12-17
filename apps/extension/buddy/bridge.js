@@ -35,22 +35,26 @@
 
   /** Streams an answer ({op: 'chat'|'brief'}) as view models from the background worker; returns abort(). */
   function stream(payload, onMessage) {
+    const requestId = ++seq;
     try {
       if (!alive()) throw new Error('reloaded');
       if (!port) {
         port = chrome.runtime.connect({name: 'buddy'});
-        port.onMessage.addListener(message => handlers.get(message.requestId)?.(message));
+        port.onMessage.addListener(message => {
+          handlers.get(message.requestId)?.(message);
+          if (message.view?.finished || message.op !== 'view') handlers.delete(message.requestId);
+        });
         port.onDisconnect.addListener(() => { port = null; });
       }
-      const requestId = ++seq;
       handlers.set(requestId, onMessage);
       port.postMessage({...payload, requestId});
     } catch {
+      handlers.delete(requestId);
       port = null;
       onMessage(reloaded);
       return () => {};
     }
-    return () => { try { port?.postMessage({op: 'abort'}); } catch { /* the port is gone */ } };
+    return () => { handlers.delete(requestId); try { port?.postMessage({op: 'abort'}); } catch { /* the port is gone */ } };
   }
 
   /** Runs cleanup() once, as soon as this script is orphaned by an extension update. */

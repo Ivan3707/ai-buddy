@@ -51,11 +51,11 @@ export function MentorDesk({ token }: { token: string }) {
     {error && <p className="notice error">{error}</p>}
     {metrics && <section className="desk-metrics">
       <div><b>{metrics.questions_total}</b><span>вопросов боту</span></div>
-      <div><b>{metrics.answered_by_bot}</b><span>закрыл сам</span></div>
-      <div><b>{metrics.escalated_to_mentor}</b><span>передал вам</span></div>
-      <div><b>{metrics.deflection_rate === null ? '—' : `${Math.round(metrics.deflection_rate * 100)}%`}</b><span>без наставника</span></div>
+      <div><b>{metrics.answered_by_bot}</b><span>ответов бота</span></div>
+      <div><b>{metrics.escalated_to_mentor}</b><span>подтверждённых передач из чата</span></div>
+      <div><b>{metrics.direct_questions}</b><span>прямых вопросов наставнику</span></div>
       <div><b>{metrics.actions_executed}</b><span>действий выполнено</span></div>
-      <div className="accent"><b>≈ {metrics.estimated_mentor_minutes_saved} мин</b><span>вашего времени сэкономлено</span></div>
+      <div><b>{metrics.chat_errors}</b><span>ошибок чата</span></div>
     </section>}
 
     <section className="staff-card">

@@ -29,6 +29,7 @@ type internTaskPatchRequest struct {
 	Description      *string `json:"description"`
 	ExpectedResult   *string `json:"expected_result"`
 	EstimatedMinutes *int    `json:"estimated_minutes"`
+	ClearDueAt       bool    `json:"clear_due_at"`
 	DueAt            *string `json:"due_at"`
 }
 
@@ -117,7 +118,7 @@ func (d Dependencies) updateInternTaskHandler() http.HandlerFunc {
 		user, _ := middleware.CurrentUser(r.Context())
 		err := d.ChecklistEditor.UpdateTask(r.Context(), user.ID, internID, itemID, service.TaskEdit{
 			Title: body.Title, Description: body.Description, ExpectedResult: body.ExpectedResult,
-			EstimatedMinutes: body.EstimatedMinutes, DueAt: dueAt,
+			EstimatedMinutes: body.EstimatedMinutes, DueAt: dueAt, ClearDueAt: body.ClearDueAt,
 		})
 		writeInternTaskResult(w, err)
 	}

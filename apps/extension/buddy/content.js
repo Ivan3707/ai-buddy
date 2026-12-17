@@ -15,18 +15,28 @@
 
   const {call, stream, storage} = globalThis.AIBuddyBridge; // guarded: orphaned scripts stay quiet after an update
 
-  const buddy = globalThis.AIBuddyWidget.mount({
+  const mount = () => globalThis.AIBuddyWidget.mount({
     call, stream, storage,
     features: {login: true, logout: true, pageContext: true, hide: !onSite, requests: true},
+    wikiUrl: `${SITE_ORIGIN}/wiki/index.html`,
     portalUrl: (kind, id) => `${SITE_ORIGIN}/portal/requests/${kind}/${encodeURIComponent(id)}`, // pseudo corporate site of the web app
     onHide: () => storage.set(VISIBLE_KEY, false), // the "×": hidden in every window
   });
+  let buddy = mount();
   storage.get(VISIBLE_KEY).then(visible => { if (onSite || visible !== false) buddy.show(); });
   // after an extension update this script is orphaned: remove the character and stop every timer
   globalThis.AIBuddyBridge.onInvalidated(() => buddy.remove());
   // one state for all windows: shown / hidden and the position follow what any window changes
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local') return;
+    // Drop the complete previous view, including delayed callbacks, on every tab.
+    const auth = changes.auth;
+    if (auth?.oldValue?.sub && auth.oldValue.sub !== auth.newValue?.sub) {
+      const shown = buddy.isShown();
+      buddy.remove();
+      buddy = mount();
+      if (shown) buddy.show();
+    }
     if (changes[VISIBLE_KEY]) { if (changes[VISIBLE_KEY].newValue === false && !onSite) buddy.hide(); else buddy.show(); }
     if (changes[POS_KEY]) void buddy.syncPosition();
   });
@@ -70,7 +80,7 @@
     const id = str(m.id, 100);
     const done = () => window.postMessage({source: 'ai-buddy-extension', op: 'done', id}, location.origin);
     void buddy.say(str(m.text, 300), {
-      detail: str(m.detail, 600), queue: true, ms: 0, mood: m.mood === 'happy' ? 'happy' : 'waving',
+      hintId: str(m.hintId, 100), detail: str(m.detail, 600), queue: true, ms: 0, mood: m.mood === 'happy' ? 'happy' : 'waving',
       onClick: () => { done(); if (question) void buddy.ask(question); else void buddy.open(); },
       buttons: [
         ...(question ? [{label: 'Обсудить с Бади', onClick: () => { done(); void buddy.ask(question); }}] : []),

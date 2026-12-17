@@ -20,7 +20,7 @@ var (
 	ErrInvalidChecklistType = errors.New("invalid checklist type")
 )
 
-// PersonalTaskService is the teamlead's editor of an intern's checklists (docs/intern-checklist-edits.md):
+// PersonalTaskService позволяет руководителю редактировать чек-листы стажёра (docs/technical/backend.md):
 // add a personal task, change or remove any task of that one intern. The shared catalog is never changed.
 // Every method checks that the intern is assigned to this teamlead (users.teamlead_id).
 type PersonalTaskService struct{ db *sql.DB }
@@ -34,6 +34,7 @@ type TaskEdit struct {
 	ExpectedResult   *string
 	EstimatedMinutes *int
 	DueAt            *time.Time
+	ClearDueAt       bool
 }
 
 // Create inserts a personal task into the intern's professional checklist (kept for existing callers).
@@ -85,7 +86,10 @@ func (s *PersonalTaskService) CreateInChecklist(ctx context.Context, teamleadID,
 // UpdateTask changes the wording, estimate or deadline of one task for this intern only. A catalog task
 // gets per-intern overrides; the catalog row and other interns are not affected.
 func (s *PersonalTaskService) UpdateTask(ctx context.Context, teamleadID, internID, itemID uuid.UUID, edit TaskEdit) error {
-	if edit.Title == nil && edit.Description == nil && edit.ExpectedResult == nil && edit.EstimatedMinutes == nil && edit.DueAt == nil {
+	if edit.ClearDueAt && edit.DueAt != nil {
+		return ErrInvalidTask
+	}
+	if edit.Title == nil && edit.Description == nil && edit.ExpectedResult == nil && edit.EstimatedMinutes == nil && edit.DueAt == nil && !edit.ClearDueAt {
 		return ErrInvalidTask
 	}
 	if edit.Title != nil {
@@ -109,7 +113,7 @@ func (s *PersonalTaskService) UpdateTask(ctx context.Context, teamleadID, intern
 		}
 		return repo.SetOverrides(ctx, progress.ID, repository.TaskOverrides{
 			Title: edit.Title, Description: edit.Description, ExpectedResult: edit.ExpectedResult,
-			EstimatedMinutes: edit.EstimatedMinutes, DueAt: edit.DueAt,
+			EstimatedMinutes: edit.EstimatedMinutes, DueAt: edit.DueAt, ClearDueAt: edit.ClearDueAt,
 		})
 	})
 }

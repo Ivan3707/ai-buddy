@@ -1,4 +1,5 @@
 ---
+visibility: public
 id: grafana
 title: Grafana и метрики сервисов
 url: https://wiki.demo.local/observability/grafana

@@ -18,7 +18,7 @@ declare module '@buddy/lib/gateway.js' {
 
 type BuddyButton = { label: string; onClick?: () => void; ghost?: boolean };
 type BuddySayOptions = {
-  detail?: string; button?: string; onClick?: () => void; buttons?: BuddyButton[];
+  hintId?: string; detail?: string; button?: string; onClick?: () => void; buttons?: BuddyButton[];
   ms?: number; mood?: 'waving' | 'happy' | 'curious' | 'sad'; queue?: boolean;
 };
 interface BuddyApi {
@@ -45,6 +45,7 @@ interface Window {
       features?: { login?: boolean; pageContext?: boolean; hide?: boolean; requests?: boolean };
       installHint?: { url: string };
       onHide?(): void;
+      wikiUrl?: string;
       portalUrl?(kind: string, id: string): string;
     }): BuddyApi;
   };

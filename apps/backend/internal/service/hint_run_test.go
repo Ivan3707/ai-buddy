@@ -5,6 +5,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 type failingHintRunStore struct {
@@ -12,7 +14,7 @@ type failingHintRunStore struct {
 	called chan struct{}
 }
 
-func (s *failingHintRunStore) EnqueueDue(context.Context) error {
+func (s *failingHintRunStore) OfferDue(context.Context, string, *uuid.UUID) error {
 	close(s.called)
 	return errors.New("test enqueue failure")
 }
@@ -22,7 +24,7 @@ func TestHintWorkerRunStopsAfterStoreFailureAndCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan struct{})
-	go func() { NewHintService(store, "http://unused.invalid").Run(ctx); close(done) }()
+	go func() { NewHintService(store).Run(ctx); close(done) }()
 	select {
 	case <-store.called:
 	case <-time.After(2 * time.Second):

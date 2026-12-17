@@ -116,7 +116,7 @@ const files = (await readdir(kbDir)).filter(f => f.endsWith('.md')).sort();
 const docs = [];
 for (const file of files) {
   const [meta, md] = frontMatter(await readFile(new URL(file, kbDir), 'utf8'));
-  if (meta.id) docs.push({...meta, md});
+  if (meta.visibility === 'public' && meta.updated && /^[A-Za-z0-9_.-]{1,128}$/.test(meta.id || '') && file === `${meta.id}.md`) docs.push({...meta, md});
 }
 docs.push({id: 'buddy', title: 'Помощник Бади и расширение Chrome', url: 'https://wiki.example/services/buddy', updated: '2026-11-15', md: BUDDY});
 docs.sort((a, b) => space(a).localeCompare(space(b)) || a.title.localeCompare(b.title, 'ru'));

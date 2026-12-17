@@ -1,4 +1,5 @@
 ---
+visibility: public
 id: it-setup
 title: Рабочее окружение и IT-поддержка
 url: https://wiki.demo.local/it/setup

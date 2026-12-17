@@ -84,5 +84,6 @@ async def run_brief(body: BriefRequest, retriever: Retriever, llm: LLM, settings
     if body.last_seen_at:
         message += f"\nПрошлый визит: {body.last_seen_at.isoformat()}."
     req = AgentChatRequest(message=message, user_context=ctx.model_copy(update={"allowed_actions": []}))
-    async for event in run_turn(req, retriever, llm, settings, query=brief_query(ctx), limiter=limiter):
+    async for event in run_turn(req, retriever, llm, settings, query=brief_query(ctx), limiter=limiter,
+                                tools_enabled=False):
         yield event

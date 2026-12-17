@@ -18,8 +18,7 @@ from pydantic import BaseModel, ValidationError
 from .config import Settings
 from .forms import allowed_forms, to_form
 from .llm import LLM, LLMError, TextDelta, ToolCall, Turn, Usage
-from . import metrics
-from .cache import AnswerCache, CachedAnswer
+from . import budget, metrics
 from .limits import Limiter
 from .pii import mask
 from .prompts import ACCESS_LEVELS_BY_ROLE, FALLBACK_TEXT, TOOL_TO_ACTION, build_messages, build_tools, FORM_TEXT
@@ -198,39 +197,45 @@ def retrieve(req: AgentChatRequest, retriever: Retriever, k: int, min_score: flo
     return hits
 
 
+def search_results(hits: list[Hit]) -> Event:
+    docs = {}
+    for hit in hits:
+        doc = hit.doc
+        docs.setdefault(doc.id, Source(id=doc.id, title=doc.title, url=doc.url, snippet=doc.text[:300]))
+    return "sources", {"sources": [s.model_dump(exclude_none=True) for s in docs.values()]}
+
+
 async def run_turn(req: AgentChatRequest, retriever: Retriever, llm: LLM,
                    settings: Settings, query: str | None = None,
-                   limiter: Limiter | None = None, cache: AnswerCache | None = None) -> AsyncIterator[Event]:
+                   limiter: Limiter | None = None,
+                   *, tools_enabled: bool = True) -> AsyncIterator[Event]:
     """query overrides what is searched in the KB (used by the brief, whose message is an instruction)."""
     t0 = time.monotonic()
     exceeded = limiter.check(req.user_context.user_id) if limiter else None
     if exceeded:
         metrics.RATE_LIMITED.labels(exceeded).inc()
+        if exceeded == "daily_tokens" and query is None:
+            lookup, _ = mask_request(req)
+            matches = retrieve(lookup, retriever, settings.top_k, settings.min_score)
+            if matches:
+                yield search_results(matches)
         message = BUDGET_MESSAGE if exceeded == "daily_tokens" else ERROR_MESSAGES["rate_limited"]
         yield "error", {"code": "rate_limited", "message": message}
         return
     req, masked = mask_request(req)
     for kind, n in masked.items():
         metrics.PII_MASKED.labels(kind).inc(n)
-    cache_key = cache.key(req, id(retriever)) if cache and query is None and not masked else None
-    if cache_key:
-        cached = cache.get(cache_key)
-        metrics.CACHE.labels("hit" if cached else "miss").inc()
-        if cached:
-            yield "delta", {"text": cached.text}
-            yield "sources", {"sources": cached.sources}
-            yield "done", {"finish_reason": "answered", "mode": settings.mode, "cached": True,
-                           "latency_ms": int((time.monotonic() - t0) * 1000),
-                           "usage": {"input_tokens": 0, "output_tokens": 0, "cached_input_tokens": 0}}
-            return
+    # Every turn has private, mutable context. A citation does not make the answer public.
     yield "status", {"stage": "retrieving"}
     search_req = req if query is None else req.model_copy(update={"message": query, "history": []})
     hits = retrieve(search_req, retriever, settings.top_k, settings.min_score)
     allowed = set(req.user_context.allowed_actions)
-    turn = Turn(req, hits, build_messages(req, hits), build_tools(sorted(allowed), req.user_context.role))
+    tools = build_tools(sorted(allowed), req.user_context.role) if tools_enabled else []
+    turn = Turn(req, hits, build_messages(req, hits), tools)
 
     yield "status", {"stage": "generating"}
     parts: list[str] = []
+    no_answer = False
     calls: list[ToolCall] = []
     usage = Usage()
     try:
@@ -238,16 +243,23 @@ async def run_turn(req: AgentChatRequest, retriever: Retriever, llm: LLM,
             if isinstance(ev, TextDelta):
                 if not parts:
                     metrics.TTFT.observe(time.monotonic() - t0)
+                no_answer = no_answer or ev.no_answer
                 chunk = plain_dashes(ev.text)
                 parts.append(chunk)
                 yield "delta", {"text": chunk}
             elif isinstance(ev, ToolCall):
-                calls.append(ev)
+                if tools_enabled:
+                    calls.append(ev)
             else:
                 usage = ev
     except LLMError as e:
         log.warning("llm error code=%s detail=%s latency_ms=%d", e.code, e, (time.monotonic() - t0) * 1000)
         metrics.ERRORS.labels(e.code).inc()
+        if hits and query is None:
+            yield search_results(hits)
+        if e.code == "budget":
+            yield "error", {"code": "rate_limited", "message": budget.MESSAGE}
+            return
         yield "error", {"code": e.code, "message": ERROR_MESSAGES[e.code]}
         return
     except Exception:  # never leak internals into the stream
@@ -261,11 +273,23 @@ async def run_turn(req: AgentChatRequest, retriever: Retriever, llm: LLM,
     # the model could not create anything yet (details missing): the chat shows a form, the user submits it
     forms = allowed_forms(allowed)
     form = None if proposal else next((f for f in (to_form(c, forms, req.user_context.role) for c in calls) if f), None)
+    if limiter:
+        limiter.spend(usage.input_tokens + usage.output_tokens)
+    for kind, n in (("input", usage.input_tokens), ("output", usage.output_tokens),
+                    ("cached_input", usage.cached_input_tokens)):
+        metrics.TOKENS.labels(kind).inc(n)
+
     text = "".join(parts)
+    if not text.strip() and not (proposal or form):
+        metrics.ERRORS.labels("llm_unavailable").inc()
+        if hits and query is None:
+            yield search_results(hits)
+        yield "error", {"code": "llm_unavailable", "message": EMPTY_ANSWER}
+        return
     if proposal:
         yield "status", {"stage": "preparing_action"}
     if not text.strip():
-        text = FALLBACK_TEXT[proposal.type] if proposal else (FORM_TEXT if form else EMPTY_ANSWER)
+        text = FALLBACK_TEXT[proposal.type] if proposal else FORM_TEXT
         yield "delta", {"text": text}
 
     sources = cited_sources(text, hits)
@@ -280,20 +304,13 @@ async def run_turn(req: AgentChatRequest, retriever: Retriever, llm: LLM,
         finish = "form_shown"
     elif proposal and proposal.type != "mentor_question":
         finish = "action_proposed"
-    elif proposal and not sources:
-        finish = "no_answer"  # nothing grounded to say, escalation offered
+    elif no_answer or (proposal and not sources):
+        finish = "no_answer"
     else:
         finish = "answered"  # grounded in KB or in the user's own context (possibly + escalation offer)
     latency_ms = int((time.monotonic() - t0) * 1000)
     metrics.TURNS.labels(finish).inc()
-    if cache_key and finish == "answered" and not proposal:
-        cache.put(cache_key, req, CachedAnswer(text, [s.model_dump(exclude_none=True) for s in sources]))
-    if limiter:
-        limiter.spend(usage.input_tokens + usage.output_tokens)
     metrics.LATENCY.observe(latency_ms / 1000)
-    for kind, n in (("input", usage.input_tokens), ("output", usage.output_tokens),
-                    ("cached_input", usage.cached_input_tokens)):
-        metrics.TOKENS.labels(kind).inc(n)
     if proposal:
         metrics.ACTIONS.labels(proposal.type).inc()
     # metadata only: no message text or PII in logs

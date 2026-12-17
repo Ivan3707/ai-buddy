@@ -97,3 +97,8 @@ def test_helpers():
     assert msgs[0]["role"] == "system" and "ничего не найдено" in msgs[1]["content"]
     long = suggestion_template("в" * 100, [])
     assert long.title.endswith("...") and "- [ссылка]" in long.text
+
+
+def test_budget_limit_explained():
+    response = llm_client(JsonLLM("", error=LLMError("budget"))).post("/v1/mentor/draft", json={"question":"x"})
+    assert response.status_code == 429 and "лимит" in response.json()["message"]

@@ -21,6 +21,7 @@ import (
 	"github.com/nvkmaksim/ai-buddy/backend/internal/repository"
 	"github.com/nvkmaksim/ai-buddy/backend/internal/security"
 	"github.com/nvkmaksim/ai-buddy/backend/internal/service"
+	"github.com/nvkmaksim/ai-buddy/backend/migrations"
 )
 
 type progressResponseDTO struct {
@@ -80,8 +81,8 @@ func TestE2E_InternBuddyWorkflow(t *testing.T) {
 	`).Scan(&version); err != nil {
 		t.Fatalf("read goose version: %v", err)
 	}
-	if version != 7 {
-		t.Fatalf("test database must be at Goose v7, got v%d", version)
+	if int64(version) != migrations.LatestVersion() {
+		t.Fatalf("unexpected test database Goose version %d", version)
 	}
 
 	// Only one common and one backend professional checklist are permitted.
@@ -533,7 +534,7 @@ func TestE2E_InternBuddyWorkflow(t *testing.T) {
 		t.Fatalf("buddy queue should be empty after approval: %+v", pending)
 	}
 	var inserted map[string]string
-	request(http.MethodPost, "/api/teamlead/interns/"+internID.String()+"/checklist-items", teamleadToken, map[string]any{"position": 1, "title": "Lead personal task", "description": "Demo", "expected_result": "Documented", "estimated_minutes": 30, "requires_review": false}, http.StatusCreated, &inserted)
+	request(http.MethodPost, "/api/teamlead/interns/"+internID.String()+"/checklist-items", teamleadToken, map[string]any{"position": 1, "title": "Lead personal task", "due_at": "2027-01-02T03:04:05Z", "description": "Demo", "expected_result": "Documented", "estimated_minutes": 30, "requires_review": false}, http.StatusCreated, &inserted)
 	if inserted["id"] == "" {
 		t.Fatal("personal item ID missing")
 	}
@@ -558,6 +559,19 @@ func TestE2E_InternBuddyWorkflow(t *testing.T) {
 	if item := itemState(edited.Common.Stages, commonItems[0]); item.Title != "Common, own wording" || item.Personal {
 		t.Fatalf("catalog task override: %+v", item)
 	}
+	checkDue := func(want string) {
+		t.Helper()
+		got := itemState(getChecklists(internToken).Professional.Stages, uuid.MustParse(inserted["id"])).DueAt
+		if got == nil && want != "" || got != nil && *got != want {
+			t.Fatalf("reloaded due_at: got %v, want %q", got, want)
+		}
+	}
+	checkDue("2027-01-02T03:04:05Z")
+	request(http.MethodPatch, editPath+inserted["id"], teamleadToken, map[string]any{"clear_due_at": true, "due_at": "2027-03-04T12:00:00Z"}, http.StatusBadRequest, nil)
+	request(http.MethodPatch, editPath+inserted["id"], teamleadToken, map[string]any{"clear_due_at": true}, http.StatusNoContent, nil)
+	checkDue("")
+	request(http.MethodPatch, editPath+inserted["id"], teamleadToken, map[string]any{"due_at": "2027-03-04T12:00:00Z"}, http.StatusNoContent, nil)
+	checkDue("2027-03-04T12:00:00Z")
 	var catalogTitle string
 	if err := db.QueryRowContext(ctx, `SELECT title FROM checklist_items WHERE id=$1`, commonItems[0]).Scan(&catalogTitle); err != nil || catalogTitle == "Common, own wording" {
 		t.Fatalf("catalog changed by a per-intern edit: %q %v", catalogTitle, err)

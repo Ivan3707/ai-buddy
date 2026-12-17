@@ -91,6 +91,9 @@ func (s *AssistantService) KBDoc(ctx context.Context, id string) (json.RawMessag
 	if !kbDocID.MatchString(id) {
 		return nil, repository.ErrNotFound
 	}
+	if s.markdownDir != "" {
+		return s.publishedDoc(id)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.aiURL+"/v1/kb/docs/"+url.PathEscape(id), nil)
 	if err != nil {
 		return nil, err
@@ -126,6 +129,9 @@ func (s *AssistantService) callAI(ctx context.Context, method, path string, payl
 		return nil, ErrAIUnavailable
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return nil, ErrAIBudget
+	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	if err != nil || resp.StatusCode != http.StatusOK || !json.Valid(raw) {
 		return nil, ErrAIUnavailable

@@ -7,26 +7,21 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/nvkmaksim/ai-buddy/backend/internal/middleware"
 	"github.com/nvkmaksim/ai-buddy/backend/internal/model"
 	"github.com/nvkmaksim/ai-buddy/backend/internal/repository"
 )
 
-// RegisterAdminRoutes adds the admin panel API. There is no separate admin role: every route is teamlead only, unless ADMIN_OPEN_FOR_ALL is set (demo).
+// RegisterAdminRoutes adds the admin panel API. There is no separate admin role: every route is teamlead only.
 func RegisterAdminRoutes(mux *http.ServeMux, auth func(http.Handler) http.Handler, s Admin) {
 	h := adminHandler{s: s}
 	teamlead := middleware.RequireRole(model.RoleTeamlead)
-	gate := func(fn http.HandlerFunc) http.Handler {
-		if s.IsOpenForAll() {
-			return auth(fn)
-		}
-		return auth(teamlead(fn))
-	}
-	route := func(pattern string, fn http.HandlerFunc) { mux.Handle(pattern, gate(fn)) }
+	route := func(pattern string, fn http.HandlerFunc) { mux.Handle(pattern, auth(teamlead(fn))) }
 	// every signed-in user may ask whether the panel is open for them (the menu item depends on it)
 	mux.Handle("GET /api/admin/access", auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		user, _ := middleware.CurrentUser(r.Context())
-		send(w, http.StatusOK, map[string]bool{"allowed": s.IsOpenForAll() || (user != nil && user.Role == model.RoleTeamlead)})
+		send(w, http.StatusOK, map[string]bool{"allowed": user != nil && user.Role == model.RoleTeamlead})
 	})))
 	route("GET /api/admin/feedback", h.feedback)
 	route("GET /api/admin/kb/lint", h.kbLint)
@@ -44,12 +39,17 @@ func RegisterAdminRoutes(mux *http.ServeMux, auth func(http.Handler) http.Handle
 
 type adminHandler struct{ s Admin }
 
+func adminActor(r *http.Request) uuid.UUID {
+	actor, _ := middleware.CurrentUser(r.Context())
+	return actor.ID
+}
+
 func extendDeadline(w http.ResponseWriter, d time.Duration) {
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(d))
 }
 
 func (h adminHandler) accounts(w http.ResponseWriter, r *http.Request) {
-	items, err := h.s.Accounts(r.Context())
+	items, err := h.s.Accounts(r.Context(), adminActor(r))
 	if err != nil {
 		log.Printf("admin accounts: %v", err)
 		send(w, http.StatusInternalServerError, map[string]string{"error": "internal server error"})
@@ -64,7 +64,7 @@ func (h adminHandler) restartOnboarding(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	switch err := h.s.RestartOnboarding(r.Context(), id.String()); {
+	switch err := h.s.RestartOnboarding(r.Context(), adminActor(r), id.String()); {
 	case err == nil:
 		w.WriteHeader(http.StatusNoContent)
 	case errors.Is(err, sql.ErrNoRows):
@@ -99,7 +99,7 @@ func (h adminHandler) completeChecklists(w http.ResponseWriter, r *http.Request)
 }
 
 func (h adminHandler) feedback(w http.ResponseWriter, r *http.Request) {
-	out, err := h.s.AnswerFeedback(r.Context())
+	out, err := h.s.AnswerFeedback(r.Context(), adminActor(r))
 	if err != nil {
 		log.Printf("admin feedback: %v", err)
 		send(w, http.StatusInternalServerError, map[string]string{"error": "internal server error"})
@@ -140,16 +140,16 @@ func (h adminHandler) reloadKB(w http.ResponseWriter, r *http.Request) {
 
 func (h adminHandler) system(w http.ResponseWriter, r *http.Request) {
 	extendDeadline(w, time.Minute)
-	send(w, http.StatusOK, h.s.System(r.Context()))
+	send(w, http.StatusOK, h.s.System(r.Context(), adminActor(r)))
 }
 
 func (h adminHandler) notifications(w http.ResponseWriter, r *http.Request) {
-	send(w, http.StatusOK, map[string]any{"items": h.s.Notifications(r.Context())})
+	send(w, http.StatusOK, map[string]any{"items": h.s.Notifications(r.Context(), adminActor(r))})
 }
 
 func (h adminHandler) checkStuckTask(w http.ResponseWriter, r *http.Request) {
 	extendDeadline(w, 3*time.Minute)
-	res, err := h.s.CheckStuckTask(r.Context())
+	res, err := h.s.CheckStuckTask(r.Context(), adminActor(r))
 	if err != nil {
 		log.Printf("admin stuck_task check: %v", err)
 		send(w, http.StatusInternalServerError, map[string]string{"error": "internal server error"})

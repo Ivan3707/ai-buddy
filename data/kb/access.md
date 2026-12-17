@@ -1,4 +1,5 @@
 ---
+visibility: public
 id: access
 title: Доступы к рабочим системам
 url: https://wiki.demo.local/it/access

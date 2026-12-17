@@ -50,27 +50,42 @@ def test_out_of_kb_is_no_answer_with_mentor_card(chat_body):  # AC-3
     assert "sources" not in events
 
 
-def test_leave_proposal_with_fallback_text(chat_body):  # S2
-    events = stream(chat_body("Хочу оформить отгул"))
-    d = dict(events)
-    p = d["action"]["proposal"]
-    assert p["type"] == "leave_request"
-    assert p["params"] == {"kind": "day_off", "date_from": "2026-11-20", "date_to": "2026-11-20"}
-    assert p["summary"] == "Отгул: 20.11.2026"
-    assert d["delta"]["text"].startswith("Подготовил заявку")
-    assert {"stage": "preparing_action"} in [data for e, data in events if e == "status"]
-    assert d["done"]["finish_reason"] == "action_proposed"
+def test_out_of_kb_without_mentor_route_does_not_offer_handoff(chat_body):
+    events = stream(chat_body("Есть ли в офисе спортзал?", allowed_actions=[], buddy_name=None))
+    text = "".join(data["text"] for kind, data in events if kind == "delta")
+    assert "action" not in kinds(events) and "form" not in kinds(events)
+    assert (text, dict(events)["done"]["finish_reason"]) == ("В базе знаний этого нет.", "no_answer")
+
+
+@pytest.mark.parametrize(("message", "kind"), [
+    ("Хочу оформить отгул", "day_off"),
+    ("Хочу оформить отпуск", "vacation"),
+    ("Оформи отпуск с 10 по 15 февраля 2027", "vacation"),
+])
+def test_mock_asks_for_leave_dates_in_form(chat_body, message, kind):
+    events = dict(stream(chat_body(message)))
+    assert "action" not in events
+    assert events["form"]["form"] == {"type": "leave_request", "prefill": {"kind": kind}}
+    assert "Выбери даты" in events["delta"]["text"]
+    assert events["done"]["finish_reason"] == "form_shown"
 
 
 def test_access_proposal(chat_body):  # S3
-    p = dict(stream(chat_body("Оформи доступ к grafana")))["action"]["proposal"]
+    events = stream(chat_body("Оформи доступ к grafana"))
+    d = dict(events)
+    assert d["delta"]["text"].startswith("Подготовил заявку")
+    assert {"stage": "preparing_action"} in [data for e, data in events if e == "status"]
+    assert d["done"]["finish_reason"] == "action_proposed"
+    p = d["action"]["proposal"]
     assert p["type"] == "access_request" and p["params"]["system"] == "grafana"
 
 
 def test_action_outside_allowed_actions_is_never_proposed(chat_body):  # AC-4
     events = dict(stream(chat_body("Хочу оформить отгул", allowed_actions=["mentor_question"])))
     assert events.get("action", {}).get("proposal", {}).get("type") != "leave_request"
+    assert "form" not in events
     events = dict(stream(chat_body("Хочу оформить отгул", allowed_actions=[])))
+    assert "form" not in events
     assert "action" not in events
 
 
@@ -108,17 +123,26 @@ def test_llm_failure_ends_stream_with_error(chat_body, error, code):  # AC-5
         "/v1/chat/stream", json=chat_body("Как оформить отпуск?"))
     events = parse_sse(resp.text)
     assert events[-1][0] == "error" and events[-1][1]["code"] == code
+    if isinstance(error, LLMError):
+        assert events[-2][0] == "sources"
+        assert "leave" in {s["id"] for s in events[-2][1]["sources"]}
     assert "boom" not in resp.text
     assert "done" not in kinds(events)
 
 
-def test_invalid_tool_call_is_dropped_and_usage_reported(chat_body):
+def test_invalid_tool_only_response_is_an_error_but_counts_tokens(chat_body):
+    from app.metrics import REGISTRY
+
+    def inputs():
+        return REGISTRY.get_sample_value("ai_llm_tokens_total", {"kind": "input"}) or 0
+
+    before = inputs()
     llm = ScriptedLLM(ToolCall("propose_leave_request", '{"kind":"day_off","date_from":"2026-11-20"}'),
                       ToolCall("rm_rf", "{}"), Usage(120, 7))
     events = dict(parse_sse(scripted_client(llm).post("/v1/chat/stream", json=chat_body("Как оформить отпуск?")).text))
     assert "action" not in events
-    assert events["delta"]["text"].startswith("Не получилось")
-    assert events["done"]["usage"] == {"input_tokens": 120, "output_tokens": 7, "cached_input_tokens": 0}
+    assert "done" not in events and events["error"]["message"].startswith("Не получилось")
+    assert inputs() == before + 120
 
 
 def test_llm_sees_kb_in_user_turn_and_only_allowed_tools(chat_body):
@@ -190,7 +214,7 @@ def test_retriever_ranks_and_thresholds():
 
 def test_markdown_kb_is_chunked_by_section(tmp_path):
     (tmp_path / "doc.md").write_text(
-        "---\nid: d1\ntitle: Док\nurl: https://wiki/d1\nupdated: 2026-01-02\n---\nВступление.\n\n"
+        "---\nid: d1\nvisibility: public\ntitle: Док\nurl: https://wiki/d1\nupdated: 2026-01-02\n---\nВступление.\n\n"
         "## Раздел А\nТекст А.\n\n## Пустой\n\n## Раздел Б\nТекст Б.\n", encoding="utf-8")
     (tmp_path / "plain.md").write_text("# no front matter\n", encoding="utf-8")
     (tmp_path / "nometa.md").write_text("---\ntitle: no id\n---\ntext\n", encoding="utf-8")
@@ -210,3 +234,13 @@ def test_best_quote_picks_the_sentence_behind_the_claim():
     assert best_quote(chunk, "Подавай за два рабочих дня [2, обновлено 01.09.2026].", 2) == "Отгул подают за 2 рабочих дня."
     assert best_quote(chunk, "ничего общего [1]", 1) == chunk
     assert best_quote("а" * 400, "а [1]", 1).endswith("…")
+
+
+def test_missing_price_explained_before_generation(chat_body):
+    app = create_app(Settings(provider="openai_compatible", model="m", rag_mode="bm25"))
+    response = TestClient(app).post("/v1/chat/stream", json=chat_body("Отпуск"))
+    event, error = parse_sse(response.text)[-1]
+    assert event == "error" and error["code"] == "rate_limited"
+    assert "лимит" in error["message"] and "поиск" in error["message"]
+    found = dict(parse_sse(response.text))["sources"]["sources"]
+    assert found[0]["id"] == "leave" and found[0]["snippet"]

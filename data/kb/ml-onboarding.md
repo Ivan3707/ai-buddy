@@ -1,4 +1,5 @@
 ---
+visibility: public
 id: ml-onboarding
 title: Онбординг ML-стажёра
 url: https://wiki.demo.local/onboarding/ml

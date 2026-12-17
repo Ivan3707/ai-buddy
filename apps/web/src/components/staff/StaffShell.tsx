@@ -41,7 +41,6 @@ export function StaffShell({ user, token, onLogout }: Props) {
     window.addEventListener('ai-buddy:navigate', open);
     return () => window.removeEventListener('ai-buddy:navigate', open);
   }, []);
-  // Админка открывается по адресу /admin: руководителю всегда, остальным только при ADMIN_OPEN_FOR_ALL на бэкенде (демо). Права проверяет бэкенд.
   const isAdmin = useAdminAccess(token, user.role);
 
   return (

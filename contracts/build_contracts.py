@@ -28,7 +28,7 @@ MESSAGE = {"type": "string", "minLength": 1, "maxLength": 2000, "pattern": "\\S"
 SSE_DESCRIPTION = (
     "Server-Sent Events stream. Each event is `event: <type>` + `data: <JSON>` "
     "where JSON matches the schema of the same `type`. Order: [meta] status* "
-    "(delta | status)* [sources] [action] done | error. The stream always ends "
+    "(delta | status)* [sources] ([action | form] done | error). Search results may precede a provider error. The stream always ends "
     "with exactly one `done` or `error` event."
 )
 
@@ -54,6 +54,16 @@ SHARED = {
         "properties": {
             "id": {"type": "string"}, "title": {"type": "string"}, "url": {"type": "string"},
             "snippet": {"type": "string", "description": "Short quote used for the answer"},
+            "refs": {
+                "type": [
+                    "array",
+                    "null"
+                ],
+                "items": {
+                    "type": "integer"
+                },
+                "description": "Citation numbers [n] in the answer text that point to this document"
+            },
         },
     },
     "ActionType": {"type": "string", "enum": ["leave_request", "access_request", "mentor_question"]},
@@ -147,6 +157,156 @@ SHARED = {
             "open_requests": {"type": "array", "maxItems": 20, "items": ref("ServiceRequest")},
             "allowed_actions": {"type": "array", "items": ref("ActionType"),
                                 "description": "RBAC: actions this user may perform. AI must not propose others."},
+            "my_interns": {
+                "type": [
+                    "array",
+                    "null"
+                ],
+                "maxItems": 30,
+                "description": "Staff only: interns of this buddy (buddy_id) or team lead (teamlead_id). Null for interns.",
+                "items": {
+                    "type": "object",
+                    "required": [
+                        "name",
+                        "checklists",
+                        "on_review",
+                        "returned"
+                    ],
+                    "properties": {
+                        "name": {
+                            "type": "string"
+                        },
+                        "profession": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "enum": [
+                                "backend",
+                                "frontend",
+                                "ml",
+                                None
+                            ]
+                        },
+                        "team": {
+                            "type": "string"
+                        },
+                        "buddy": {
+                            "type": "string"
+                        },
+                        "current_stage": {
+                            "type": "string"
+                        },
+                        "checklists": {
+                            "type": "array",
+                            "maxItems": 2,
+                            "items": {
+                                "type": "object",
+                                "required": [
+                                    "checklist",
+                                    "done",
+                                    "total"
+                                ],
+                                "properties": {
+                                    "checklist": {
+                                        "type": "string",
+                                        "enum": [
+                                            "common",
+                                            "professional"
+                                        ]
+                                    },
+                                    "done": {
+                                        "type": "integer"
+                                    },
+                                    "total": {
+                                        "type": "integer"
+                                    }
+                                }
+                            }
+                        },
+                        "current_tasks": {
+                            "type": "array",
+                            "maxItems": 3,
+                            "items": {
+                                "type": "string"
+                            }
+                        },
+                        "on_review": {
+                            "type": "integer"
+                        },
+                        "returned": {
+                            "type": "integer"
+                        },
+                        "last_login": {
+                            "type": "string",
+                            "format": "date"
+                        }
+                    }
+                }
+            },
+            "open_mentor_questions": {
+                "type": "array",
+                "maxItems": 20,
+                "description": "Buddy only: open questions escalated by their interns.",
+                "items": {
+                    "type": "object",
+                    "required": [
+                        "intern",
+                        "question",
+                        "since"
+                    ],
+                    "properties": {
+                        "intern": {
+                            "type": "string"
+                        },
+                        "question": {
+                            "type": "string",
+                            "maxLength": 400
+                        },
+                        "since": {
+                            "type": "string",
+                            "format": "date"
+                        }
+                    }
+                }
+            },
+            "pending_approvals": {
+                "type": "array",
+                "maxItems": 20,
+                "description": "Team lead only: interns' requests waiting for their approval.",
+                "items": {
+                    "type": "object",
+                    "required": [
+                        "intern",
+                        "number",
+                        "type",
+                        "status"
+                    ],
+                    "properties": {
+                        "intern": {
+                            "type": "string"
+                        },
+                        "number": {
+                            "type": "string"
+                        },
+                        "type": {
+                            "type": "string",
+                            "enum": [
+                                "leave_request",
+                                "access_request"
+                            ]
+                        },
+                        "status": {
+                            "type": "string"
+                        }
+                    }
+                }
+            },
+            "pending_approvals_total": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "All pending approvals before limiting the preview to 20."
+            },
         },
     },
     "ChatTurn": {
@@ -175,7 +335,7 @@ SHARED = {
             "finish_reason": {"type": "string", "enum": ["answered", "no_answer", "action_proposed", "form_shown"],
                               "description": "no_answer = KB has no grounded answer (bot offered escalation)"},
             "mode": ref("AiMode"),
-            "cached": {"type": "boolean", "description": "Served from the answer cache of frequent KB questions"},
+            "cached": {"type": "boolean", "description": "Legacy field. Generated answers are never reused"},
             "latency_ms": {"type": "integer"},
             "usage": {"type": "object", "properties": {"input_tokens": {"type": "integer"},
                                                          "output_tokens": {"type": "integer"},
@@ -184,7 +344,8 @@ SHARED = {
     },
     "ErrorEvent": {
         "type": "object", "required": ["code", "message"],
-        "properties": {"code": {"type": "string", "enum": ["llm_unavailable", "timeout", "internal", "rate_limited"]},
+        "properties": {"code": {"type": "string", "enum": ["llm_unavailable", "ai_unavailable", "timeout", "internal", "rate_limited"],
+                                 "description": "ai_unavailable is emitted only by the backend when the AI service is unreachable."},
                        "message": {"type": "string", "description": "Safe to show to the user"}},
     },
     "PageContext": {
@@ -214,6 +375,7 @@ SHARED = {
         "type": "object", "required": ["total_questions", "clusters"],
         "description": "Unanswered/escalated questions grouped by topic: what is missing in the knowledge base.",
         "properties": {
+            "unavailable_reason": {"type": "string", "enum": ["private_questions"]},
             "total_questions": {"type": "integer"},
             "clusters": {"type": "array", "items": {
                 "type": "object", "required": ["label", "count", "question_ids", "examples"],
@@ -335,6 +497,8 @@ BACKEND_ONLY = {
             "id": {"type": "string", "format": "uuid"},
             "intern_id": {"type": "string", "format": "uuid"},
             "intern_name": {"type": "string"},
+            "redirect_buddy_id": {"type": "string", "format": "uuid"},
+            "redirect_buddy_name": {"type": "string"},
             "question": {"type": "string"}, "context": {"type": "string"},
             "status": {"type": "string", "enum": ["open", "answered"]},
             "escalation_level": {"type": "string", "enum": ["mentor", "lead", "hrbp"],
@@ -352,7 +516,9 @@ BACKEND_ONLY = {
             "role": {"type": "string", "enum": ["user", "assistant"]},
             "content": {"type": "string"},
             "sources": {"type": "array", "items": ref("Source")},
+            "form": SHARED["FormEvent"]["properties"]["form"],
             "action": ref("PendingAction"),
+            "request": ref("ServiceRequest"),
             "finish_reason": {"type": "string"},
             "feedback": {"type": ["string", "null"], "enum": ["up", "down", None]},
             "created_at": {"type": "string", "format": "date-time"},
@@ -361,7 +527,7 @@ BACKEND_ONLY = {
     "Feedback": {"type": "object", "additionalProperties": False, "required": ["rating"],
                  "properties": {"rating": {"type": "string", "enum": ["up", "down"]},
                                 "comment": {"type": "string", "maxLength": 1000,
-                                            "description": "What was wrong; only kept with rating=down. Shown to the admin, not to mentors."}}},
+                                            "description": "What was wrong; only kept with rating=down. Not exposed through the admin panel."}}},
     "AnswerMentorQuestion": {"type": "object", "additionalProperties": False, "required": ["answer"],
                              "properties": {"answer": {"type": "string", "minLength": 1, "maxLength": 4000}}},
     "ChecklistItem": {
@@ -441,7 +607,8 @@ BACKEND_ONLY = {
         "properties": {"title": {"type": "string", "minLength": 1, "maxLength": 255},
                        "description": {"type": "string"}, "expected_result": {"type": "string"},
                        "estimated_minutes": {"type": "integer", "minimum": 1},
-                       "due_at": {"type": "string", "format": "date-time"}},
+                       "due_at": {"type": "string", "format": "date-time"},
+                       "clear_due_at": {"type": "boolean", "description": "Set true to remove the deadline for this intern, including a catalog deadline. Cannot be combined with a due_at value."}},
     },
     "DemoCompletion": {
         "type": "object", "required": ["intern_id", "items_completed", "submissions_approved"],
@@ -450,14 +617,15 @@ BACKEND_ONLY = {
                        "submissions_approved": {"type": "integer", "description": "Pending submissions approved by this call"}},
     },
     "ChatMetrics": {
-        "type": "object", "description": "Product metrics for the demo dashboard / presentation",
+        "type": "object", "description": "Independent event counts. Successful generation does not establish resolution.",
+        "required": ["questions_total", "answered_by_bot", "chat_errors", "direct_questions", "escalated_to_mentor", "actions_executed"],
         "properties": {
-            "questions_total": {"type": "integer"},
-            "answered_by_bot": {"type": "integer"},
-            "escalated_to_mentor": {"type": "integer"},
-            "deflection_rate": {"type": "number", "description": "1 - escalated/questions"},
+            "questions_total": {"type": "integer", "description": "All user messages, including hints and turns without recorded outcomes."},
+            "answered_by_bot": {"type": "integer", "description": "Chat turns with recorded answered completion and non-empty text."},
+            "chat_errors": {"type": "integer", "description": "Recorded failed or interrupted chat turns."},
+            "direct_questions": {"type": "integer", "description": "Mentor questions without a linked chat proposal."},
+            "escalated_to_mentor": {"type": "integer", "description": "Confirmed mentor questions linked to chat proposals."},
             "actions_executed": {"type": "integer"},
-            "estimated_mentor_minutes_saved": {"type": "number"},
         },
     },
 }
@@ -489,6 +657,7 @@ ADMIN_BALANCE = {"type": "object", "required": ["available", "note"], "propertie
 ADMIN_LLM = {"type": "object", "required": ["provider", "mode", "model", "balance"], "properties": {
     "provider": STR, "mode": ref("AiMode"), "model": STR, "fallback_model": STR, "balance": ADMIN_BALANCE,
     "budget": {"type": ["object", "null"], "properties": {
+        "daily_units_limit": INT, "daily_units_used": INT,
         "daily_tokens_limit": INT, "daily_tokens_used": INT, "per_minute_limit": INT}}}}
 ADMIN_PING = {"type": "object", "required": ["ok", "latency_ms", "answer"], "properties": {
     "ok": {"type": "boolean"}, "mode": ref("AiMode"), "model": STR, "latency_ms": INT, "answer": STR,
@@ -566,7 +735,8 @@ ai_spec = {
             "description": "Draft answer for an escalated question, for the mentor to edit.",
             "requestBody": json_body(ref("MentorDraftRequest")),
             "responses": {"200": json_resp("Draft", ref("MentorDraft")),
-                          "502": json_resp("LLM unavailable", ERROR)}}},
+                          "429": json_resp("Generation budget unavailable", ERROR),
+                "502": json_resp("LLM unavailable", ERROR)}}},
         "/v1/analytics/gaps": {"post": {
             "operationId": "knowledgeGaps",
             "description": "Group escalated / unanswered questions by topic.",
@@ -574,8 +744,7 @@ ai_spec = {
             "responses": {"200": json_resp("Report", ref("GapsReport"))}}},
         "/hint": {"post": {
             "operationId": "taskHint",
-            "description": "Short practical hint for an intern stuck on a task (backend hint worker). KB-grounded; "
-                           "502 on LLM failure, then the backend shows its own fallback text.",
+            "description": "Internal on-demand hint. Task timers only offer help locally.",
             "requestBody": json_body({"type": "object", "required": ["title"], "properties": {
                 "title": {"type": "string", "minLength": 1, "maxLength": 300},
                 "description": {"type": ["string", "null"], "maxLength": 4000},
@@ -584,6 +753,7 @@ ai_spec = {
             "responses": {"200": json_resp("Hint", {"type": "object", "required": ["hint"], "properties": {
                 "hint": {"type": "string"},
                 "sources": {"type": "array", "items": {"type": "string"}, "description": "KB document titles named in the hint"}}}),
+                "429": json_resp("Generation budget unavailable", ERROR),
                 "502": json_resp("LLM unavailable", ERROR)}}},
         "/v1/kb/lint": {"get": {
             "operationId": "kbLint",
@@ -647,7 +817,7 @@ backend_paths.update({
         "description": "Streams the assistant answer. Backend: validates input, loads/creates conversation, "
                        "builds verified UserContext, calls AI /v1/chat/stream, re-emits events, persists both "
                        "messages, and converts the AI `action` (ActionProposal) into a stored PendingAction "
-                       "emitted as `action` (BackendActionEvent). First event is `meta`. Event data schemas: "
+                       "emitted as `action` (BackendActionEvent). First event is `meta`. A failed write emits error instead of action or done. Event data schemas: "
                        "#/components/schemas/BackendStreamEvent.",
         "requestBody": json_body(ref("StreamChatRequest")),
         "responses": {"200": sse("Event stream"), "400": json_resp("Invalid request", ERROR),
@@ -669,8 +839,9 @@ backend_paths.update({
     "/api/actions/{id}/confirm": {"post": {
         "operationId": "confirmAction", "security": BEARER, "parameters": [UUID_PARAM],
         "description": "Idempotent. Re-checks RBAC and params, executes once via the mock corporate service "
-                       "adapter. Repeated calls return the same result.",
+                       "adapter. A retry returns the original number with the current decision and comment.",
         "responses": {"200": json_resp("Executed (or already executed)", ref("ActionResult")),
+                      "403": json_resp("No assigned recipient", ERROR),
                       "404": json_resp("Not found / not owner", ERROR),
                       "409": json_resp("Action cancelled", ERROR),
                       "422": json_resp("Invalid params", ERROR)}}},
@@ -719,10 +890,17 @@ backend_paths.update({
                            "(e.g. interns never get admin access: 422).",
             "requestBody": json_body({"type": "object", "required": ["type", "params"], "properties": {
                 "type": {"type": "string", "enum": ["leave_request", "access_request"]},
+                "idempotency_key": {"type": "string", "minLength": 8, "maxLength": 128,
+                                    # Unicode White_Space, matching Go unicode.IsSpace.
+                                    "not": {"pattern": r"[\u0009-\u000d\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]"},
+                                    "description": "Use a fresh key per form. Retry unchanged data with the same key. Legacy clients without keys create a new request each time."},
                 "params": {"type": "object", "additionalProperties": {"type": "string"},
                            "description": "leave_request: kind (day_off|vacation), date_from, date_to, comment?; "
                                           "access_request: system, resource, access_level (read|write), justification"}}}),
             "responses": {"201": json_resp("Created", ref("ServiceRequest")),
+                          "200": json_resp("Existing request and current status", ref("ServiceRequest")),
+                          "403": json_resp("No assigned team lead", ERROR),
+                          "409": json_resp("Key already used for different data", ERROR),
                           "422": json_resp("Invalid params or not allowed by policy", ERROR)}}},
     "/api/requests/{id}": {"get": {
         "operationId": "getRequest", "security": BEARER, "parameters": [UUID_PARAM],
@@ -746,12 +924,13 @@ backend_paths.update({
         "responses": {"200": sse("Event stream"), "401": json_resp("Unauthorized", ERROR)}}},
     "/api/buddy/questions/{id}/draft": {"get": {
         "operationId": "questionDraft", "security": BEARER, "parameters": [UUID_PARAM],
-        "description": "Buddy only: AI draft answer for an escalated question (AI /v1/mentor/draft).",
-        "responses": {"200": json_resp("Draft", ref("MentorDraft")), "403": json_resp("Not this buddy's intern", ERROR),
+        "description": "Only the currently assigned recipient can request a draft.",
+        "responses": {"429": json_resp("Generation limit reached", ERROR),
+                      "404": json_resp("Question unavailable", ERROR), "200": json_resp("Draft", ref("MentorDraft")), "403": json_resp("Not this buddy's intern", ERROR),
                       "502": json_resp("AI unavailable", ERROR)}}},
     "/api/admin/kb/gaps": {"get": {
         "operationId": "adminKbGaps", "security": BEARER,
-        "description": "Admin panel: all escalated questions grouped by topic (AI /v1/analytics/gaps). Moved from /api/analytics/gaps.",
+        "description": "Personal questions are private. Returns an empty report with unavailable_reason=private_questions.",
         "responses": {"200": json_resp("Report", ref("GapsReport")), "403": json_resp("Forbidden", ERROR)}}},
     "/api/admin/kb/lint": {"get": {
         "operationId": "adminKbLint", "security": BEARER,
@@ -760,10 +939,20 @@ backend_paths.update({
     "/api/kb/docs/{id}": {"get": {
         "operationId": "kbDocument", "security": BEARER,
         "parameters": [{"name": "id", "in": "path", "required": True, "schema": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,128}$"}}],
-        "description": "Any signed-in user: one knowledge-base document by the source id from chat events (AI /v1/kb/docs/{doc_id}). "
+        "description": "Any signed-in user: one knowledge-base document by the source id from chat events (published local Markdown or AI /v1/kb/docs/{doc_id} for remote sources). "
                        "Opened in the chat when the user clicks a source.",
         "responses": {"200": json_resp("Document", ref("KbDocument")), "404": json_resp("No such document", ERROR),
                       "502": json_resp("AI unavailable", ERROR)}}},
+    "/api/questions/{id}/redirect": {"post": {
+        "operationId": "redirectQuestion", "security": BEARER, "parameters": [UUID_PARAM],
+        "description": "Intern confirms sending an open question and its context to the previewed current buddy.",
+        "requestBody": json_body({"type": "object", "required": ["buddy_id"], "additionalProperties": False,
+                                   "properties": {"buddy_id": {"type": "string", "format": "uuid"}}}),
+        "responses": {"200": json_resp("Transferred", {"type": "object", "required": ["ok"],
+                                                        "properties": {"ok": {"type": "boolean"}}}),
+                      "400": json_resp("Invalid request", ERROR), "401": json_resp("Unauthorized", ERROR),
+                      "403": json_resp("Only interns may transfer their own questions", ERROR),
+                      "409": json_resp("Question or assignment changed. Refresh and confirm again.", ERROR)}}},
     "/api/questions": {"get": {
         "operationId": "ownQuestions", "security": BEARER,
         "description": "The intern's own questions escalated to the buddy, newest first (to notify about answers; "
@@ -776,14 +965,21 @@ backend_paths.update({
             "requestBody": json_body({"type": "object", "required": ["question"], "properties": {
                 "question": {"type": "string", "minLength": 1, "maxLength": 2000}}}),
             "responses": {"201": json_resp("Created", ref("MentorQuestion")),
+                          "403": json_resp("No assigned mentor", ERROR),
                           "422": json_resp("Empty question", ERROR)}}},
     "/api/buddy/requests": {"get": {
         "operationId": "staffRequests", "security": BEARER,
-        "description": "Teamlead only: requests of their interns for approval, newest first (buddies do not approve requests).",
+        "description": "Teamlead only. By default all pending requests and the latest 100 decisions. Pagination applies only to history.",
+        "parameters": [
+            {"name": "status", "in": "query", "schema": {"type": "string", "enum": ["pending_approval", "history"]}},
+            {"name": "limit", "in": "query", "schema": {"type": "integer", "minimum": 1, "maximum": 100, "default": 100}},
+            {"name": "offset", "in": "query", "schema": {"type": "integer", "minimum": 0, "default": 0}},
+        ],
         "responses": {"200": json_resp("Success", {"type": "array", "items": {
             "type": "object", "required": ["request", "intern_id", "intern_name"],
             "properties": {"request": ref("ServiceRequest"), "intern_id": {"type": "string", "format": "uuid"},
                            "intern_name": {"type": "string"}}}}),
+            "400": json_resp("Invalid filter or pagination", ERROR),
             "403": json_resp("Not a teamlead", ERROR)}}},
     "/api/buddy/requests/{id}/decision": {"post": {
         "operationId": "decideRequest", "security": BEARER, "parameters": [UUID_PARAM],
@@ -798,7 +994,7 @@ backend_paths.update({
                       "409": json_resp("Already decided", ERROR)}}},
     "/api/admin/accounts": {"get": {
         "operationId": "adminAccounts", "security": BEARER,
-        "description": "Teamlead only: all accounts with role, profession, team, buddy/teamlead names, last login and the "
+        "description": "Teamlead only: currently assigned team accounts with role, profession, team, buddy/teamlead names, last login and the "
                        "number of active sessions. Never returns password hashes, tokens or secrets.",
         "responses": {"200": json_resp("Accounts", {"type": "object", "required": ["accounts"], "properties": {
             "accounts": {"type": "array", "items": ADMIN_ACCOUNT}}}), "403": ADMIN_FORBIDDEN}}},
@@ -812,11 +1008,11 @@ backend_paths.update({
                       "404": json_resp("No such intern", ERROR)}}},
     "/api/admin/access": {"get": {
         "operationId": "adminAccess", "security": BEARER,
-        "description": "Any signed-in user: is the admin panel open for this role (teamlead, or everyone with ADMIN_OPEN_FOR_ALL=1).",
+        "description": "Any signed-in user: is the admin panel open for this role (teamlead only).",
         "responses": {"200": json_resp("Access", {"type": "object", "required": ["allowed"], "properties": {"allowed": {"type": "boolean"}}})}}},
     "/api/admin/feedback": {"get": {
         "operationId": "adminFeedback", "security": BEARER,
-        "description": "Admin only: thumbs up/down counts under bot answers and the comments left under thumbs-down.",
+        "description": "Team feedback counts only. The legacy items array is empty.",
         "responses": {"200": json_resp("Feedback", {"type": "object", "required": ["up", "down", "items"], "properties": {
             "up": {"type": "integer"}, "down": {"type": "integer"},
             "items": {"type": "array", "items": {"type": "object", "properties": {
@@ -849,7 +1045,7 @@ backend_paths.update({
             "items": {"type": "array", "items": ADMIN_NOTIFICATION}}}), "403": ADMIN_FORBIDDEN}}},
     "/api/admin/notifications/stuck_task/check": {"post": {
         "operationId": "adminCheckStuckTask", "security": BEARER,
-        "description": "Teamlead only: run the real hint worker tick now and report overdue tasks, hints before/after "
+        "description": "Teamlead only: create local help offers for assigned interns and report overdue tasks, hints before/after "
                        "and up to 10 affected tasks.",
         "responses": {"200": json_resp("Result", ADMIN_STUCK_CHECK), "403": ADMIN_FORBIDDEN}}},
     "/api/checklist-items/{itemID}/comments": {
@@ -888,7 +1084,7 @@ backend_paths.update({
             "403": json_resp("Forbidden", ERROR), "404": json_resp("Not found", ERROR)}}},
     "/api/metrics/chat": {"get": {
         "operationId": "chatMetrics", "security": BEARER,
-        "description": "Buddy only: aggregated assistant metrics for own interns.",
+        "description": "Buddy or team lead: aggregated assistant metrics for own interns.",
         "responses": {"200": json_resp("Success", ref("ChatMetrics"))}}},
 })
 
@@ -974,8 +1170,7 @@ backend_paths.update({
         "description": "DEMO ONLY (admin panel): mark every task of the intern's current checklists done so both reach 100% "
                        "and the web app offers the checklist feedback form. Review tasks become verified and pending "
                        "submissions are approved on behalf of the intern's buddy (comment 'Демо: ...'). Idempotent. Guarded "
-                       "like other admin routes: teamlead only, or any signed-in user with ADMIN_OPEN_FOR_ALL=1 (then an "
-                       "intern may pass their own id).",
+                       "by current assignment to this team lead.",
         "responses": {"200": json_resp("Done", ref("DemoCompletion")), "400": json_resp("Invalid user ID", ERROR),
                       "401": json_resp("Unauthorized", ERROR), "403": ADMIN_FORBIDDEN,
                       "404": json_resp("No such intern", ERROR)}}},

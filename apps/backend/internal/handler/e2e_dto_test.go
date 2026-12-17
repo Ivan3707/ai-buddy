@@ -8,6 +8,7 @@ type checklistItemDTO struct {
 	Description      string                `json:"description"`
 	ExpectedResult   *string               `json:"expected_result"`
 	RequiresReview   bool                  `json:"requires_review"`
+	DueAt            *string               `json:"due_at"`
 	EstimatedMinutes *int                  `json:"estimated_minutes"`
 	Position         int                   `json:"position"`
 	Status           model.ChecklistStatus `json:"status"`

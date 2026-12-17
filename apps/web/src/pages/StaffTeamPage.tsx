@@ -29,7 +29,7 @@ const toLocalInput = (iso: string | null) => {
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 };
-type EditForm = { id: string; title: string; description: string; expected_result: string; estimated_minutes: number; due_at: string };
+type EditForm = { id: string; title: string; description: string; expected_result: string; estimated_minutes: number; due_at: string; initialDueAt: string };
 
 /** Команда: стажёры, их прогресс, очередь проверок наставника и добавление задач руководителем. */
 export function StaffTeamPage({ user, token, initialTab, initialIntern }: Props) {
@@ -86,7 +86,9 @@ export function StaffTeamPage({ user, token, initialTab, initialIntern }: Props)
     try {
       await updateInternTask('', token, selected, edit.id, {
         title: edit.title.trim(), description: edit.description, expected_result: edit.expected_result,
-        estimated_minutes: edit.estimated_minutes, ...(edit.due_at ? { due_at: new Date(edit.due_at).toISOString() } : {}),
+        estimated_minutes: edit.estimated_minutes,
+        ...(edit.due_at === edit.initialDueAt ? {} :
+          edit.due_at ? { due_at: new Date(edit.due_at).toISOString() } : { clear_due_at: true }),
       });
       setEdit(null); setError('');
       await loadProgress(selected);
@@ -197,7 +199,7 @@ export function StaffTeamPage({ user, token, initialTab, initialIntern }: Props)
                       {isLead && (
                         <span className="task-tools">
                           <button type="button" aria-label={`Изменить задачу «${item.title}»`}
-                            onClick={() => { setError(''); setEdit({ id: item.id, title: item.title, description: item.description, expected_result: item.expected_result ?? '', estimated_minutes: item.estimated_minutes ?? 30, due_at: toLocalInput(item.due_at) }); }}>Изменить</button>
+                            onClick={() => { setError(''); setEdit({ id: item.id, title: item.title, description: item.description, expected_result: item.expected_result ?? '', estimated_minutes: item.estimated_minutes ?? 30, due_at: toLocalInput(item.due_at), initialDueAt: toLocalInput(item.due_at) }); }}>Изменить</button>
                           <button type="button" className="danger" aria-label={`Удалить задачу «${item.title}»`} onClick={() => { setError(''); setRemoving(item); }}>Удалить</button>
                         </span>
                       )}

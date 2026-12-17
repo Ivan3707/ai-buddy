@@ -92,9 +92,9 @@ def load_markdown_kb(directory: Path, wiki_url: str = "") -> list[Doc]:
     wiki_url: where the demo wiki publishes the documents (<wiki_url>/<id>.html); empty keeps the url from front matter.
     """
     chunks: list[Doc] = []
-    for path in sorted(directory.glob("*.md")):
+    for path in sorted(p for p in directory.iterdir() if p.match("*.md")):
         meta, body = _front_matter(path.read_text(encoding="utf-8").replace("\r\n", "\n"))
-        if "id" not in meta:
+        if "id" not in meta or meta.get("visibility") != "public" or not meta.get("updated"):
             continue
         heading, lines = "", []
         sections: list[tuple[str, str]] = []

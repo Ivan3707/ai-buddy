@@ -37,8 +37,9 @@ export async function mountWidget({handlers = {}, features, stored = {}, env: ex
   const streams = [];
   const data = new Map(Object.entries({buddyGreeting: TODAY, ...stored}));
   const all = {
-    session: {authenticated: true, user: {id: 'u1', name: 'Аня'}},
+    session: {authenticated: true, user: {id: 'u1', name: 'Аня', canRequest: true, canAsk: true}},
     requests: {changes: []},
+    'request-unread': {active: true},
     suggestions: {suggestions: []},
     hint: {hint: null},
     ...handlers,

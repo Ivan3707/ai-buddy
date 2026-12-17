@@ -1,45 +1,57 @@
-"""Answer cache for frequent KB questions (C5)."""
+"""Personalized chat must never reuse generated answers, even with a legacy TTL."""
 from fastapi.testclient import TestClient
 
-from app.cache import AnswerCache, CachedAnswer, normalize
 from app.config import Settings, load_settings
+from app.retrieval import BM25Retriever, Doc
+from app.llm import TextDelta
 from app.main import create_app
-from app.schemas import AgentChatRequest
 from conftest import parse_sse, user_context
 
-SRC = [{"id": "leave", "title": "t", "url": "u"}]
+
+class StatusModel:
+    def __init__(self):
+        self.counter = 0
+
+    async def stream(self, turn):
+        self.counter += 1
+        yield TextDelta(f"Статус {self.counter} [1].")
 
 
-def req(message="Как оформить отпуск?", **kw):
-    return AgentChatRequest(message=message, user_context=user_context(), **kw)
+def test_generated_answers_are_isolated_across_users_status_and_access_changes():
+    app = create_app(load_settings({"RAG_MODE": "bm25", "ANSWER_CACHE_TTL_SECONDS": "60"}), llm=StatusModel())
+    client = TestClient(app)
+    first = user_context()
+    second = user_context(user_id="u-2", team="Вторая")
+    changed = user_context(tasks=[{**first["tasks"][0], "status": "on_review"}])
+    roles = user_context(allowed_actions=[])
+    for n, ctx in enumerate([first, second, changed, roles, first], 1):
+        body = {"message": "Как оформить отпуск?", "user_context": ctx}
+        events = dict(parse_sse(client.post("/v1/chat/stream", json=body).text))
+        assert events["sources"]["sources"][0]["id"] == "leave"
+        assert events["delta"]["text"] == f"Статус {n} [1]."
+        assert not events["done"].get("cached")
 
 
-def test_key_put_get_expiry_and_personal_answers_skipped():
-    now = [0.0]
-    cache = AnswerCache(ttl_s=10, max_size=2, clock=lambda: now[0])
-    k = cache.key(req(), 1)
-    assert k == cache.key(req("как  оформить ОТПУСК"), 1) and k != cache.key(req(), 2)
-    assert cache.key(req(history=[{"role": "user", "content": "x"}]), 1) is None
-    assert cache.key(req(page_context={"url": "https://x"}), 1) is None
-    assert cache.put(k, req(), CachedAnswer("Заявку подают за 14 дней [1].", SRC))
-    assert cache.get(k).text.startswith("Заявку")
-    assert not cache.put(k, req(), CachedAnswer("Олег, твой наставник, подскажет [1].", SRC))  # buddy_name
-    assert not cache.put(k, req(), CachedAnswer("без источников", []))
-    now[0] = 11
-    assert cache.get(k) is None
-    for i in range(3):
-        cache.put(("q", i), req(), CachedAnswer("ok [1]", SRC))
-    assert cache.get(("q", 0)) is None and cache.get(("q", 2)) is not None  # LRU bound
-    assert normalize("Ёлка,  ЁЖ!") == "елка еж"
+def test_staff_answers_and_reloaded_articles_are_fresh():
+    class Reader:
+        async def stream(self, turn):
+            team = turn.request.user_context.my_interns
+            name = team[0].name if team else "нет"
+            yield TextDelta(f"{name}, {turn.hits[0].doc.text} [1]")
 
+    def index(version):
+        return BM25Retriever([Doc("leave", "Отпуск", "/leave", "Отпуск " + version)])
 
-def test_second_identical_question_is_served_from_cache():
-    client = TestClient(create_app(Settings(rag_mode="bm25", answer_cache_ttl_s=60)))
-    body = {"message": "Как оформить отпуск?", "user_context": user_context()}
-    first = dict(parse_sse(client.post("/v1/chat/stream", json=body).text))
-    second = parse_sse(client.post("/v1/chat/stream", json=body).text)
-    assert "cached" not in first["done"] and dict(second)["done"]["cached"] is True
-    assert dict(second)["sources"] == first["sources"]
-    pii = {"message": "Как оформить отпуск? тел 89123456789", "user_context": user_context()}
-    assert "cached" not in dict(parse_sse(client.post("/v1/chat/stream", json=pii).text))["done"]
-    assert load_settings({}).answer_cache_ttl_s == 3600 and load_settings({"ANSWER_CACHE_TTL_SECONDS": "0"}).answer_cache_ttl_s == 0
+    app = create_app(Settings(rag_mode="bm25"), retriever=index("v1"), llm=Reader())
+    client = TestClient(app)
+
+    def answer(team):
+        ctx = user_context(role="buddy", my_interns=team)
+        body = {"message": "Отпуск", "user_context": ctx}
+        result = dict(parse_sse(client.post("/v1/chat/stream", json=body).text))
+        return result["delta"]["text"]
+
+    assert "Иван, Отпуск v1" in answer([{"name": "Иван"}])
+    assert "нет, Отпуск v1" in answer([])
+    app.state.retriever = index("v2")
+    assert "нет, Отпуск v2" in answer([])

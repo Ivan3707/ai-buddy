@@ -1,4 +1,5 @@
 ---
+visibility: public
 id: frontend-onboarding
 title: Онбординг frontend-стажёра
 url: https://wiki.demo.local/onboarding/frontend

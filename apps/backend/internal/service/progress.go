@@ -520,34 +520,6 @@ func (s *ProgressService) ListPendingSubmissions(
 	return result, nil
 }
 
-// ReviewItem is retained for non-HTTP compatibility. HTTP review addresses a
-// concrete submission through ReviewSubmission.
-func (s *ProgressService) ReviewItem(
-	ctx context.Context,
-	buddyID uuid.UUID,
-	internID uuid.UUID,
-	itemID uuid.UUID,
-	approved bool,
-) error {
-	progressRepo := repository.NewProgressRepository(s.db)
-	submissionRepo := repository.NewSubmissionRepository(s.db)
-
-	progress, err := progressRepo.GetByUserAndItem(ctx, internID, itemID)
-	if err != nil {
-		return fmt.Errorf("get review item progress: %w", err)
-	}
-
-	submission, err := submissionRepo.GetPendingByProgressID(ctx, progress.ID)
-	if errors.Is(err, repository.ErrNotFound) {
-		return ErrReviewNotPending
-	}
-	if err != nil {
-		return fmt.Errorf("get pending item submission: %w", err)
-	}
-
-	return s.ReviewSubmission(ctx, buddyID, submission.ID, approved, nil)
-}
-
 func getChecklistItemContext(
 	ctx context.Context,
 	checklistRepo *repository.ChecklistRepository,

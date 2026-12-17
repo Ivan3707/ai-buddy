@@ -48,14 +48,17 @@ func Run() error {
 	users := repository.NewUserRepository(db)
 	sessionRepo := repository.NewSessionRepository(db)
 	auth := service.NewAuthServiceWithSessions(users, jwtService, sessionRepo)
-	hints := service.NewHintService(repository.NewHintRepository(db), env("AI_URL", "http://127.0.0.1:8001"))
+	hints := service.NewHintService(repository.NewHintRepository(db))
 
 	progress := service.NewProgressService(db)
 	personalTasks := service.NewPersonalTaskService(db)
 	userService := service.NewUserService(db)
 	admin := service.NewAdminService(db, env("AI_URL", "http://127.0.0.1:8001"), hints)
 	readiness := repository.NewReadinessRepository(db, migrations.Versions())
-	admin.OpenForAll = os.Getenv("ADMIN_OPEN_FOR_ALL") == "1"
+	assistant := service.NewAssistantService(db, env("AI_URL", "http://127.0.0.1:8001"))
+	if env("KB_SOURCE", "markdown") == "markdown" {
+		assistant.UsePublishedMarkdown(env("DATA_DIR", "../../data")+"/kb", env("KB_WIKI_URL", "http://127.0.0.1:5173/wiki"))
+	}
 	deps := handler.Dependencies{
 		Ready:            func(ctx context.Context) error { return checkReady(ctx, readiness) },
 		Feedback:         service.NewFeedbackService(db, service.MockAnalytics{DB: db, Unavailable: os.Getenv("ANALYTICS_MOCK_UNAVAILABLE") == "1"}),
@@ -74,7 +77,7 @@ func Run() error {
 		Checklists:       service.NewChecklistService(db),
 		Items:            progress,
 		Submissions:      progress,
-		Assistant:        service.NewAssistantService(db, env("AI_URL", "http://127.0.0.1:8001")),
+		Assistant:        assistant,
 		TaskComments:     service.NewTaskCommentService(db),
 		Admin:            admin,
 	}

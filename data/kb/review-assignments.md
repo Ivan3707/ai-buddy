@@ -1,4 +1,5 @@
 ---
+visibility: public
 id: review-assignments
 title: Задания с результатом и ревью наставника
 url: https://wiki.demo.local/onboarding/assignments

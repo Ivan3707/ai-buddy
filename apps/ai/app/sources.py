@@ -47,7 +47,10 @@ class MarkdownSource:
     wiki_url: str = ""
 
     def load(self) -> list[Doc]:
-        return load_markdown_kb(self.directory, self.wiki_url)
+        try:
+            return load_markdown_kb(self.directory, self.wiki_url)
+        except (OSError, UnicodeError) as e:
+            raise SourceError("cannot read Markdown source") from e
 
 
 # ---- Confluence storage format (XHTML) -> plain-text sections ----
@@ -143,9 +146,11 @@ class ConfluenceSource:
                     if resp.status_code >= 400:
                         raise SourceError(f"confluence HTTP {resp.status_code}")
                     data = resp.json()
+                    if not isinstance(data, dict) or not isinstance(data.get("results"), list):
+                        raise SourceError("confluence malformed response")
                     links = data.get("_links") or {}
                     link_base = str(links.get("base") or base).rstrip("/")
-                    for page in data.get("results") or []:
+                    for page in data["results"]:
                         docs.extend(page_to_docs(page, link_base))
                         pages += 1
                     nxt = links.get("next")
@@ -190,8 +195,7 @@ async def reload_kb(state: Any) -> dict[str, Any]:
         t0 = time.monotonic()
         source: KbSource = state.kb_source
         docs = await asyncio.to_thread(source.load)
-        if not docs:  # an empty space or a wrong filter must not wipe a working index
-            raise SourceError("source returned no documents")
+        # A successful empty snapshot revokes the last published document.
         state.retriever = await asyncio.to_thread(rebuild_retriever, state.retriever, docs)
         result = {"documents": len({d.id for d in docs}), "chunks": len(docs), "source": source.name}
         log.info("kb reloaded source=%s documents=%d chunks=%d latency_ms=%d", source.name, result["documents"],

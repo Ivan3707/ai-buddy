@@ -167,7 +167,7 @@ test('messages go to the gateway: login stores the session and tells the open si
 test('request statuses are remembered in chrome.storage.local', async () => {
   fetchImpl = async url => jsonResponse(String(url).includes('corporate') ? [] : [{id: 'r1', number: 'REQ-1', status: 'approved', type: 'leave_request'}]);
   assert.deepEqual(await send({op: 'requests'}), {changes: []});
-  assert.deepEqual(chrome.storage.local.data.buddyRequests, {'REQ-1': 'approved'});
+  assert.equal(chrome.storage.local.data['buddyRequests:u1'][0].status, 'approved');
 });
 
 test('errors thrown while handling a message are answered, not lost', async () => {
@@ -247,7 +247,7 @@ test('the buddy port streams answers as view models tagged with the request id',
 
   const port = connect();
   port.onMessage.emit({op: 'session'}); // only chat/brief stream here
-  port.onMessage.emit({op: 'chat', message: 'Привет', requestId: 1});
+  port.onMessage.emit({op: 'chat', userId: 'u1', message: 'Привет', requestId: 1});
   await flush(30);
   const last = port.posted.at(-1);
   assert.equal(last.requestId, 1);
@@ -264,7 +264,7 @@ test('a new question, "abort" and a closed page abort the running answer', async
     init.signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), {name: 'AbortError'})));
   });
   const port = connect();
-  port.onMessage.emit({op: 'chat', message: 'один', requestId: 1});
+  port.onMessage.emit({op: 'chat', userId: 'u1', message: 'один', requestId: 1});
   await flush();
   port.onMessage.emit({op: 'brief', requestId: 2});
   await flush();
@@ -275,7 +275,7 @@ test('a new question, "abort" and a closed page abort the running answer', async
   const interrupted = port.posted.filter(m => m.view?.error === 'Соединение прервалось до конца ответа.');
   assert.deepEqual(interrupted.map(m => m.requestId), [1, 2]);
 
-  port.onMessage.emit({op: 'chat', message: 'три', requestId: 3});
+  port.onMessage.emit({op: 'chat', userId: 'u1', message: 'три', requestId: 3});
   await flush();
   port.broken = true; // the page is gone: posting fails quietly
   port.onDisconnect.emit();

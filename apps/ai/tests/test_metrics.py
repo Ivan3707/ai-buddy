@@ -17,10 +17,10 @@ def test_turn_metrics_and_endpoint():
     before_pii = value("ai_pii_masked_total", kind="phone")
     body = {"message": "Как оформить отпуск? мой тел 89123456789", "user_context": user_context()}
     client.post("/v1/chat/stream", json=body)
-    client.post("/v1/chat/stream", json={"message": "Хочу оформить отгул", "user_context": user_context()})
+    client.post("/v1/chat/stream", json={"message": "Оформи доступ к grafana", "user_context": user_context()})
     assert value("ai_turns_total", finish_reason="answered") == before_answered + 1
     assert value("ai_pii_masked_total", kind="phone") == before_pii + 1
-    assert value("ai_action_proposals_total", type="leave_request") >= 1
+    assert value("ai_action_proposals_total", type="access_request") >= 1
     assert value("ai_turn_latency_seconds_count") >= 2 and value("ai_time_to_first_token_seconds_count") >= 1
     resp = client.get("/metrics")
     assert resp.status_code == 200 and resp.headers["content-type"].startswith("text/plain")

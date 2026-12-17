@@ -1,4 +1,5 @@
 ---
+visibility: public
 id: jira
 title: Задачи в Jira
 url: https://wiki.demo.local/process/jira

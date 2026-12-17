@@ -69,11 +69,11 @@ func (s *AssistantService) DecideRequest(ctx context.Context, staff *model.User,
 }
 
 // StaffRequests lists requests of the teamlead's interns for approval (buddies do not approve requests).
-func (s *AssistantService) StaffRequests(ctx context.Context, staff *model.User) ([]map[string]any, error) {
+func (s *AssistantService) StaffRequests(ctx context.Context, staff *model.User, status string, limit, offset int) ([]map[string]any, error) {
 	if staff.Role != model.RoleTeamlead {
 		return nil, ErrNotTeamlead
 	}
-	rows, err := repository.NewAssistantRepository(s.db).StaffRequests(ctx, staff.ID)
+	rows, err := repository.NewAssistantRepository(s.db).StaffRequests(ctx, staff.ID, status, limit, offset)
 	if err != nil {
 		return nil, err
 	}

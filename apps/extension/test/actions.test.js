@@ -48,10 +48,10 @@ test('describeParams for every action type', () => {
 test('describeResult covers request, mentor question and plain statuses', () => {
   assert.deepEqual(
     describeResult({action: {status: 'executed'}, request: {number: 'ABS-000123', status: 'pending_approval', approver: 'Иванова А.'}}),
-    {tone: 'success', text: 'Заявка ABS-000123 создана, статус: на согласовании. Согласующий: Иванова А.'},
+    {tone: 'success', text: 'Заявка ABS-000123 на согласовании. Согласующий: Иванова А.'},
   );
-  assert.equal(describeResult({request: {number: 'ACC-1', status: 'approved'}}).text, 'Заявка ACC-1 создана, статус: согласована.');
-  assert.equal(describeResult({request: {number: 'ACC-2'}}).text, 'Заявка ACC-2 создана, статус: создана.');
+  assert.equal(describeResult({request: {number: 'ACC-1', status: 'approved'}}).text, 'Заявка ACC-1 согласована.');
+  assert.equal(describeResult({request: {number: 'ACC-2'}}).text, 'Заявка ACC-2 зарегистрирована.');
   assert.equal(describeResult({action: {status: 'executed'}, mentor_question: {id: 'q'}}).text.startsWith('Вопрос передан наставнику'), true);
   assert.deepEqual(describeResult({action: {status: 'failed', error: 'нет квоты'}}), {tone: 'error', text: 'Не удалось выполнить: нет квоты'});
   assert.deepEqual(describeResult({action: {status: 'cancelled'}}), {tone: 'muted', text: 'Отменено.'});

@@ -31,6 +31,8 @@ type ServiceRequest struct {
 }
 
 type ChatMessage struct {
+	Form         json.RawMessage `json:"form,omitempty"`
+	Request      *ServiceRequest `json:"request,omitempty"`
 	ID           uuid.UUID       `json:"id"`
 	Role         string          `json:"role"`
 	Content      string          `json:"content"`
@@ -47,12 +49,12 @@ type ChatTurn struct {
 }
 
 type ChatMetrics struct {
-	QuestionsTotal       int      `json:"questions_total"`
-	AnsweredByBot        int      `json:"answered_by_bot"`
-	EscalatedToMentor    int      `json:"escalated_to_mentor"`
-	DeflectionRate       *float64 `json:"deflection_rate"`
-	ActionsExecuted      int      `json:"actions_executed"`
-	EstimatedMinutesSave int      `json:"estimated_mentor_minutes_saved"`
+	QuestionsTotal    int `json:"questions_total"`
+	AnsweredByBot     int `json:"answered_by_bot"`
+	EscalatedToMentor int `json:"escalated_to_mentor"`
+	ChatErrors        int `json:"chat_errors"`
+	ActionsExecuted   int `json:"actions_executed"`
+	DirectQuestions   int `json:"direct_questions"`
 }
 
 type AssistantTask struct {

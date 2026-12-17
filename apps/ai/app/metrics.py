@@ -14,7 +14,6 @@ DROPPED_TOOL_CALLS = Counter("ai_dropped_tool_calls", "Tool calls rejected by va
 PII_MASKED = Counter("ai_pii_masked", "Personal data fragments masked before the LLM", ["kind"], registry=REGISTRY)
 FALLBACK = Counter("ai_llm_fallback", "Turns answered by the fallback LLM", registry=REGISTRY)
 RATE_LIMITED = Counter("ai_rate_limited", "Requests rejected by limits", ["limit"], registry=REGISTRY)
-CACHE = Counter("ai_answer_cache", "Answer cache lookups", ["result"], registry=REGISTRY)  # hit | miss
 
 _SECONDS = (0.25, 0.5, 1, 2, 3, 5, 8, 13, 20, 40, 60)
 LATENCY = Histogram("ai_turn_latency_seconds", "Full agent turn latency", buckets=_SECONDS, registry=REGISTRY)

@@ -11,6 +11,7 @@
 //   features: {login, pageContext, hide, requests}   what this host supports (all true in the extension)
 //   installHint?: {url}                    the host runs without the extension: show a "no extension" sign and install steps
 //   onHide?(): void                        the "×" on the character was clicked
+//   wikiUrl?: string                      published demo wiki index
 //   portalUrl?(kind, id): string           page of the corporate portal (mock) that shows one request
 // }
 // Everything renders in a closed shadow root: page styles cannot break the character and ours cannot leak.
@@ -94,6 +95,7 @@
         <section class="panel reqs" hidden>
           <div class="col">
             <div class="reqs-head"><b>Мои заявки</b><button type="button" class="primary r-new">+ Новая заявка</button></div>
+            <small class="r-route muted" hidden></small>
             <form class="r-form" hidden>
               <label>Что оформить
                 <select name="type"><option value="leave_request">Отгул или отпуск</option><option value="access_request">Доступ к системе</option></select></label>
@@ -115,10 +117,11 @@
         </section>
         <section class="panel ask" hidden>
           <div class="col">
+            <small class="q-route muted" hidden></small>
             <form class="q-form">
               <label>Вопрос наставнику
                 <textarea name="question" rows="3" maxlength="2000" placeholder="Например: у кого узнать про доступ к кластеру?"></textarea></label>
-              <div class="bar"><span class="q-status muted"></span><button type="submit" class="primary">Отправить наставнику</button></div>
+              <div class="bar"><span class="q-status muted" role="status"></span><button type="submit" class="primary">Отправить наставнику</button></div>
             </form>
             <div class="q-list"></div>
           </div>
@@ -143,7 +146,14 @@
         <div class="expired" hidden><h3>Сессия истекла</h3><p>Обновите страницу и войдите снова.</p></div>
         <div class="composer-wrap">
           <div class="chip" hidden><span class="chip-text"></span><button type="button" class="chip-x" aria-label="Не учитывать выделение">×</button></div>
+          <div class="page-preview" hidden>
+            <b>Проверь данные для отправки ИИ вместе с вопросом</b>
+            <div class="page-data" tabindex="0"></div>
+            <button type="button" class="page-confirm primary">Отправить с данными</button>
+            <button type="button" class="page-cancel">Отмена</button>
+          </div>
           <div class="page-row">
+            <button type="button" class="page-review" hidden>Показать данные вкладки</button>
             <button type="button" class="clear" title="Очистить чат и начать новый диалог">Очистить</button>
           </div>
           <form class="composer"><textarea rows="1" maxlength="2000" placeholder="Спроси Бади…"></textarea>
@@ -338,11 +348,37 @@
         show(item);
       });
     }
-    function showNext() {
-      if (!chat.hidden || !bubble.hidden || !queue.length || !host.isConnected) return;
+    document.addEventListener('visibilitychange', showNext);
+    cleanup.push(() => document.removeEventListener('visibilitychange', showNext));
+    async function showNext() {
+      if (document.hidden || !chat.hidden || !bubble.hidden || !queue.length || !host.isConnected) return;
+      const item = queue[0];
+      // A task can be completed in another tab while the user is chatting.
+      if (item.hintId || item.check) {
+        if (item.checking) return;
+        item.checking = true;
+        const result = await env.call(item.check || {op: 'task-hint', id: item.hintId}).catch(() => ({retry: true}));
+        item.checking = false;
+        if (queue[0] !== item) return;
+        if (result?.retry) {
+          queue.shift();
+          const version = sessionVersion;
+          setTimeout(() => {
+            if (version !== sessionVersion) return item.resolve();
+            queue.push(item);
+            void showNext();
+          }, 20000);
+          return showNext();
+        }
+        if (!result?.active) {
+          queue.shift().resolve();
+          return showNext();
+        }
+        if (document.hidden || !chat.hidden || !bubble.hidden || !host.isConnected) return;
+      }
       show(queue.shift());
     }
-    function show({text, detail = '', button = '', onClick = null, buttons = [], ms = 14000, mood = 'waving', resolve}) {
+    function show({text, onShow, detail = '', button = '', onClick = null, buttons = [], ms = 14000, mood = 'waving', resolve}) {
       const actions = button ? [{label: button, onClick}, ...buttons] : buttons;
       $('.bubble-text').textContent = text;
       $('.bubble-detail').textContent = detail;
@@ -357,6 +393,7 @@
       bubble.onclick = () => { hideBubble(); onClick ? onClick() : openChat(); };
       bubbleDone = resolve;
       bubble.hidden = false;
+      onShow?.();
       placeFloating();
       setMood(mood, 2400);
       clearTimeout(bubbleTimer);
@@ -371,6 +408,22 @@
     $('.bubble-x').onclick = event => { event.stopPropagation(); hideBubble(); };
 
     // ---------- chat ----------
+    async function restoreHistory() {
+      if (log.querySelector('.msg') || !user?.id) return;
+      const version = historyVersion;
+      const history = await env.call({op: 'history', userId: user.id});
+      if (version !== historyVersion || log.querySelector('.msg')) return;
+      log.replaceChildren();
+      if (history?.error) log.append(el('div', 'err', history.error));
+      for (const message of history?.messages || []) {
+        if (message.view) assistantBubble()(message.view);
+        else {
+          log.append(el('div', 'msg user', message.question));
+          if (message.failed) log.append(el('div', 'err', 'Не удалось получить ответ.'));
+        }
+      }
+      scroll(true);
+    }
     function toggleChat() { chat.hidden ? openChat() : closeChat(); }
     async function openChat() {
       hideBubble();
@@ -383,10 +436,10 @@
       if (signedIn) {
         void loadSuggestions();
         if (!readerOpen && tab === 'chat') input.focus();
-        // The chat opens empty: the bot speaks only when asked (no automatic brief about current tasks).
+        await restoreHistory();
       }
     }
-    function closeChat() { input.value = ''; rotateTip(); chat.hidden = true; char.classList.remove('open'); layout(); setTimeout(showNext, 400); }
+    function closeChat() { cancelPreview(); input.value = ''; rotateTip(); chat.hidden = true; char.classList.remove('open'); layout(); setTimeout(showNext, 400); }
     scrim.onclick = closeChat;
 
     // One place decides what the window shows: login (not signed in), or - signed in - the chat / reader / notes / requests.
@@ -423,10 +476,53 @@
     }
     for (const b of tabsBar.querySelectorAll('button')) b.onclick = () => showTab(b.dataset.tab);
 
+    function routeError(type) {
+      if (type === 'mentor_question' && !user?.canAsk) return 'Не назначен наставник. Отправка вопросов недоступна.';
+      if (['access_request', 'leave_request'].includes(type) && !user?.canRequest) return 'Не назначен руководитель. Отправка заявок недоступна.';
+      return '';
+    }
+
+    let sessionVersion = 0, historyVersion = 0, refreshRequest = 0;
+    function clearAccount() {
+      sessionVersion++;
+      historyVersion++;
+      queued = null;
+      abortCurrent?.();
+      abortCurrent = null;
+      setBusy(false);
+      setSelection('');
+      input.value = '';
+      suggestions = []; rotateTip();
+      log.replaceChildren();
+      for (const item of queue.splice(0)) item.resolve();
+      hideBubble();
+      readerOpen = false; tab = 'chat';
+      readerBody.replaceChildren();
+      notes = []; noteId = ''; nTitle.value = nText.value = '';
+      for (const form of [qForm, eForm, rForm]) {
+        form.reset();
+        form.querySelector('[type=submit]').disabled = false;
+      }
+      nSave.disabled = $('.r-cancel').disabled = false;
+      rForm.hidden = true;
+      for (const node of root.querySelectorAll('.q-list,.e-list,.r-list,.notes .items,.n-status,.q-status,.e-status,.r-status')) node.replaceChildren();
+    }
     async function refreshSession() {
+      const request = ++refreshRequest;
       const state = await env.call({op: 'session'});
+      if (request !== refreshRequest) return;
+      if (signedIn && (user?.id !== state?.user?.id || !state?.authenticated)) clearAccount();
       signedIn = Boolean(state?.authenticated);
       user = state?.user || null;
+      const requestError = routeError('leave_request'), questionError = routeError('mentor_question');
+      $('.r-route').textContent = requestError;
+      $('.r-route').hidden = !requestError;
+      $('.r-new').disabled = Boolean(requestError);
+      if (requestError) rForm.hidden = true;
+      $('.q-route').textContent = questionError;
+      $('.q-route').hidden = !questionError;
+      qForm.querySelector('[type=submit]').disabled = Boolean(questionError);
+      qForm.question.disabled = Boolean(questionError);
       layout();
       if (!signedIn && state?.unavailable) $('.login-error').textContent = 'Backend недоступен. Проверьте, что стенд запущен.';
     }
@@ -509,10 +605,18 @@
           box.append(toggle, ul);
           tail.append(box);
         }
+        if (view.receipt) node.append(el('p', 'result', requestResult({request: view.receipt})));
         if (view.card && view.card.id !== cardId) { cardId = view.card.id; node.append(card(view.card)); }
         if (view.form && !formShown) { formShown = true; node.append(formCard(view.form)); }
         if (view.error) {
           const box = el('div', 'err'); box.append(el('span', '', view.error)); tail.append(box);
+          if (env.wikiUrl) {
+            const wiki = el('a', 'link', 'Открыть базу знаний');
+            wiki.href = env.wikiUrl;
+            wiki.target = '_blank';
+            wiki.rel = 'noopener noreferrer';
+            tail.append(wiki);
+          }
         }
         if (view.messageId && !feedbackShown) { feedbackShown = true; node.append(feedback(view.messageId)); }
         setMood(view.mood === 'idle' && view.finished && !view.error ? 'happy' : view.mood, view.finished ? 1600 : 0);
@@ -521,7 +625,11 @@
     }
 
     // ---------- forms the assistant asks for (instead of questions in text) ----------
-    const DAY = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+    function tomorrow() {
+      const d = new Date();
+      d.setDate(d.getDate() + 1);
+      return local(d).slice(0, 10);
+    }
     const HOUR = () => { const d = new Date(); d.setMinutes(0, 0, 0); d.setHours(d.getHours() + 1); return d; };
     const local = d => { const p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`; };
     const SYSTEMS = ['jira', 'confluence', 'gitlab', 'grafana', 'redash', 'kubernetes'];
@@ -533,17 +641,23 @@
       a.href = url; a.target = '_blank'; a.rel = 'noreferrer'; a.title = 'Открыть заявку на корпоративном портале';
       return a;
     }
+    function requestResult({request}) {
+      if (!request) return '';
+      const status = STATUS[request.status] || request.status || 'зарегистрирована';
+      const comment = request.decision_comment ? ` Комментарий руководителя: ${request.decision_comment}` : '';
+      return `Заявка ${request.number} ${status}.${comment}`;
+    }
     const FORMS = {
       leave_request: {
         title: 'Заявка на отгул или отпуск',
         fields: [
           {name: 'kind', label: 'Вид', type: 'select', options: [['day_off', 'Отгул'], ['vacation', 'Отпуск']]},
-          {name: 'date_from', label: 'С', type: 'date', required: true, value: DAY},
+          {name: 'date_from', label: 'С', type: 'date', required: true, value: tomorrow},
           {name: 'date_to', label: 'По', type: 'date'},
           {name: 'comment', label: 'Комментарий', type: 'text'},
         ],
         send: v => ({op: 'request-create', type: 'leave_request', params: {kind: v.kind, date_from: v.date_from, date_to: v.date_to || v.date_from, comment: v.comment}}),
-        done: r => (r.request ? `Заявка ${r.request.number} создана, статус: на согласовании.` : ''),
+        done: requestResult,
       },
       access_request: {
         title: 'Запрос доступа',
@@ -554,12 +668,12 @@
           {name: 'justification', label: 'Зачем нужен доступ', type: 'textarea', required: true},
         ],
         send: v => ({op: 'request-create', type: 'access_request', params: {system: v.system, resource: v.resource, access_level: v.access_level, justification: v.justification}}),
-        done: r => (r.request ? `Заявка ${r.request.number} создана, статус: на согласовании.` : ''),
+        done: requestResult,
       },
       note: {
         title: 'Новая заметка',
         fields: [{name: 'title', label: 'Заголовок', type: 'text', required: true}, {name: 'content', label: 'Текст', type: 'textarea'}],
-        send: v => ({op: 'note-save', title: v.title, content: v.content}),
+        send: v => ({op: 'note-save', userId: user?.id, title: v.title, content: v.content}),
         done: r => (r.note ? 'Заметка сохранена (вкладка «Заметки»).' : ''),
       },
       event: {
@@ -570,22 +684,39 @@
           {name: 'ends_at', label: 'Конец', type: 'datetime-local', required: true, value: () => local(new Date(HOUR().getTime() + 3600000))},
           {name: 'description', label: 'Описание', type: 'text'},
         ],
-        send: v => ({op: 'event-create', title: v.title, description: v.description, starts_at: v.starts_at, ends_at: v.ends_at}),
+        send: v => ({op: 'event-create', userId: user?.id, title: v.title, description: v.description, starts_at: v.starts_at, ends_at: v.ends_at}),
         done: r => (r.event ? 'Событие добавлено в календарь.' : ''),
       },
       mentor_question: {
         title: 'Вопрос наставнику',
         fields: [{name: 'question', label: 'Ваш вопрос', type: 'textarea', required: true}],
-        send: v => ({op: 'question-create', question: v.question}),
+        send: v => ({op: 'question-create', userId: user?.id, question: v.question}),
         done: r => (r.question ? 'Вопрос передан наставнику.' : ''),
       },
     };
 
-    function formCard({type, prefill = {}}) {
+    // A persisted chat form identifies one request across reloads. Standalone forms key each payload.
+    function requestSender(messageId) {
+      let payload, idempotencyKey;
+      return async message => {
+        const next = JSON.stringify(message);
+        if (next !== payload) {
+          // The extension also runs on HTTP pages, where randomUUID may be unavailable.
+          idempotencyKey = messageId ? 'form-' + messageId : Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+          payload = next;
+        }
+        try { return await env.call({...message, userId: user?.id, idempotencyKey}); }
+        catch { return {error: 'Ответ не получен. Повторите отправку из этой формы без изменения полей.'}; }
+      };
+    }
+
+    function formCard({type, prefill = {}, messageId}) {
       const def = FORMS[type];
       const box = el('div', 'card form-card');
       if (!def) return box;
       box.append(el('b', '', def.title));
+      const blocked = routeError(type);
+      if (blocked) { box.append(el('p', 'muted', blocked)); return box; }
       const form = el('form', 'r-form chat-form');
       const inputs = {};
       for (const f of def.fields) {
@@ -611,19 +742,24 @@
       const send = el('button', 'primary', 'Отправить'); send.type = 'submit';
       bar.append(status, cancel, send);
       form.append(bar);
+      const sendRequest = requestSender(messageId);
       cancel.onclick = () => { box.replaceChildren(el('small', 'muted', 'Форма закрыта.')); };
       form.addEventListener('submit', async event => {
         event.preventDefault();
+        if (send.disabled) return;
+        if (routeError(type)) { status.textContent = routeError(type); return; }
         const values = Object.fromEntries(Object.entries(inputs).map(([name, input]) => [name, String(input.value).trim()]));
         send.disabled = true; status.textContent = 'Отправляю…';
-        const result = await env.call(def.send(values));
+        const message = def.send(values);
+        const result = message.op === 'request-create' ? await sendRequest(message) : await env.call(message);
         const text = result && !result.error ? def.done(result) : '';
         if (!text) { send.disabled = false; status.textContent = result?.error || 'Не получилось. Попробуйте ещё раз.'; return; }
-        const ok = el('p', 'result', text); ok.dataset.tone = 'success';
+        const rejected = result.request?.status === 'rejected';
+        const ok = el('p', 'result', text); ok.dataset.tone = rejected ? 'error' : 'success';
         box.replaceChildren(el('b', '', def.title), ok);
         const link = portalLink(result.request?.id);
         if (link) box.append(link);
-        setMood('happy', 2000);
+        setMood(rejected ? 'sad' : 'happy', 2000);
       });
       box.append(form);
       return box;
@@ -644,6 +780,12 @@
       const no = row.appendChild(el('button', '', 'Отменить'));
       ok.type = no.type = 'button';
       box.append(row, result);
+      const blocked = routeError(c.type);
+      if (blocked) {
+        result.textContent = blocked;
+        ok.disabled = true;
+        if (edit) edit.disabled = true;
+      }
       if (edit) {
         edit.type = 'button';
         // the proposal is cancelled and the same question opens in a form; the form sends it after the user's edits
@@ -656,6 +798,7 @@
       }
       setMood('waiting');
       const run = async op => {
+        if (op === 'confirm' && routeError(c.type)) { result.textContent = routeError(c.type); return; }
         ok.disabled = no.disabled = true; if (edit) edit.disabled = true;
         result.textContent = op === 'confirm' ? 'Отправляю заявку…' : 'Отменяю…';
         result.dataset.tone = 'muted';
@@ -664,7 +807,12 @@
         result.dataset.tone = outcome?.tone || 'error';
         const link = portalLink(outcome?.requestId);
         if (link) result.after(link);
-        if (outcome?.retryable) { ok.disabled = no.disabled = false; if (edit) edit.disabled = false; return; }
+        if (outcome?.retryable) {
+          no.disabled = false;
+          ok.disabled = Boolean(routeError(c.type));
+          if (edit) edit.disabled = ok.disabled;
+          return;
+        }
         row.remove();
         setMood(outcome?.tone === 'success' ? 'happy' : outcome?.tone === 'error' ? 'sad' : 'idle', 2500);
       };
@@ -767,18 +915,23 @@
       if (!notes.length) box.append(el('p', 'muted pad', 'Заметок пока нет.'));
     }
     async function loadNotes() {
-      const result = await env.call({op: 'notes'});
+      const version = sessionVersion;
+      const result = await env.call({op: 'notes', userId: user?.id});
+      if (version !== sessionVersion) return;
       if (result?.notes) { notes = result.notes; renderNotes(); nStatus.textContent = ''; } else nStatus.textContent = result?.error || '';
     }
     $('.new-note').onclick = () => { noteId = ''; nTitle.value = ''; nText.value = ''; nStatus.textContent = ''; renderNotes(); nTitle.focus(); };
     nSave.onclick = async () => {
       nSave.disabled = true; nStatus.textContent = 'Сохраняю…';
-      const result = await env.call({op: 'note-save', id: noteId || undefined, title: nTitle.value, content: nText.value});
+      const version = sessionVersion;
+      const result = await env.call({op: 'note-save', userId: user?.id, id: noteId || undefined, title: nTitle.value, content: nText.value});
+      if (version !== sessionVersion) return;
       nSave.disabled = false;
       if (!result?.note) { nStatus.textContent = result?.error || 'Не удалось сохранить.'; return; }
       noteId = result.note.id;
       nStatus.textContent = 'Сохранено';
       await loadNotes();
+      if (version !== sessionVersion) return;
       nStatus.textContent = 'Сохранено';
     };
 
@@ -793,25 +946,28 @@
         ? `${WORDS[p.kind] || 'Отсутствие'}: ${dayRu(p.date_from)}${p.date_to && p.date_to !== p.date_from ? ` — ${dayRu(p.date_to)}` : ''}`
         : `Доступ: ${p.system || ''} · ${p.resource || ''} · ${WORDS[p.access_level] || p.access_level || ''}`;
     }
-    function renderRequests(list) {
+    function renderRequests(list, warning) {
       const box = $('.r-list');
-      if (!list.length) { box.replaceChildren(el('p', 'muted pad', 'Заявок пока нет. Нажмите «Новая заявка» или попросите Бади в чате.')); return; }
+      if (!warning && !list.length) { box.replaceChildren(el('p', 'muted pad', user?.canRequest ? 'Заявок пока нет. Нажмите «Новая заявка» или попросите Бади в чате.' : 'Заявок пока нет.')); return; }
       box.replaceChildren(...list.map(r => {
-        const url = env.portalUrl?.(r.kind, r.id);
+        const url = !r.stale && env.portalUrl?.(r.kind, r.id);
         const row = url ? el('a', 'req link') : el('div', 'req');
         if (url) { row.href = url; row.target = '_blank'; row.rel = 'noreferrer'; row.title = 'Открыть заявку на корпоративном портале'; }
         const head = el('div', 'req-head');
         head.append(el('b', '', r.number), el('span', `pill ${r.status}`, STATUS[r.status] || r.status));
-        row.append(head, el('div', '', describeRequest(r)));
+        row.append(head, el('div', '', r.stale ? 'Последний известный статус' : describeRequest(r)));
         if (r.params?.comment || r.params?.justification) row.append(el('small', 'muted', r.params.comment || r.params.justification));
         if (r.approver) row.append(el('small', 'muted', `Согласует: ${r.approver}`));
         if (url) row.append(el('small', 'open-portal', 'Открыть на портале ↗'));
         return row;
       }));
+      if (warning) box.prepend(el('p', 'err', warning));
     }
     async function loadRequests() {
-      const result = await env.call({op: 'requests-list'});
-      if (result?.requests) renderRequests(result.requests); else $('.r-list').replaceChildren(el('p', 'err', result?.error || 'Не удалось загрузить заявки.'));
+      const version = sessionVersion;
+      const result = await env.call({op: 'requests-list', userId: user?.id});
+      if (version !== sessionVersion) return;
+      if (result?.requests) renderRequests(result.requests, result.warning); else $('.r-list').replaceChildren(el('p', 'err', result?.error || 'Не удалось загрузить заявки.'));
     }
     const rForm = $('.r-form'), rStatus = $('.r-status');
     const toggleFields = () => {
@@ -819,14 +975,18 @@
       $('.f-leave').hidden = access; $('.f-access').hidden = !access;
     };
     rForm.type.onchange = toggleFields;
+    let sendRequest;
     $('.r-new').onclick = () => {
-      const iso = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+      sendRequest = requestSender();
+      const iso = tomorrow();
       rForm.reset(); rForm.date_from.min = rForm.date_to.min = iso; rForm.date_from.value = rForm.date_to.value = iso;
       toggleFields(); rStatus.textContent = ''; rForm.hidden = false;
     };
     $('.r-cancel').onclick = () => { rForm.hidden = true; };
     rForm.addEventListener('submit', async event => {
       event.preventDefault();
+      const submit = rForm.querySelector('[type=submit]');
+      if (!user?.canRequest || rForm.hidden || submit.disabled) return;
       const f = new FormData(rForm);
       const type = String(f.get('type'));
       const params = type === 'leave_request'
@@ -834,14 +994,19 @@
         : {system: f.get('system'), resource: f.get('resource'), access_level: f.get('access_level'), justification: f.get('justification')};
       if (type === 'access_request' && (!String(params.resource).trim() || !String(params.justification).trim())) { rStatus.textContent = 'Укажите ресурс и зачем нужен доступ.'; return; }
       if (type === 'leave_request' && !params.date_from) { rStatus.textContent = 'Укажите даты.'; return; }
-      const submit = rForm.querySelector('[type=submit]');
-      submit.disabled = true; rStatus.textContent = 'Отправляю…';
-      const result = await env.call({op: 'request-create', type, params});
-      submit.disabled = false;
+      submit.disabled = $('.r-new').disabled = $('.r-cancel').disabled = true;
+      rStatus.textContent = 'Отправляю…';
+      const version = sessionVersion;
+      const result = await sendRequest({op: 'request-create', type, params});
+      if (version !== sessionVersion) return;
+      submit.disabled = $('.r-cancel').disabled = false;
+      $('.r-new').disabled = !user?.canRequest;
       if (!result?.request) { rStatus.textContent = result?.error || 'Не удалось создать заявку.'; return; }
       rForm.hidden = true;
       await loadRequests();
-      const note = el('p', 'notice', `Заявка ${result.request.number} создана, статус: ${STATUS[result.request.status] || result.request.status}.`);
+      if (version !== sessionVersion) return;
+      const note = el('p', 'notice', requestResult(result));
+      note.dataset.tone = result.request.status === 'rejected' ? 'error' : 'success';
       $('.r-list').prepend(note);
       setTimeout(() => note.remove(), 8000);
     });
@@ -863,7 +1028,9 @@
     }
     async function loadSuggestions() {
       if (suggestions.length) return;
+      const version = sessionVersion;
       const result = await env.call({op: 'suggestions'});
+      if (version !== sessionVersion) return;
       if (Array.isArray(result?.suggestions)) { suggestions = result.suggestions; rotateTip(); }
     }
     const tipTimer = setInterval(() => { if (!input.value && !chat.hidden) rotateTip(); }, 9000);
@@ -876,10 +1043,15 @@
       const userNode = el('div', 'msg user', text);
       log.append(userNode);
       const render = assistantBubble();
-      const node = log.lastElementChild;
       render({status: 'Ищу в документе…', text: '', sources: [], finished: false, error: null, card: null, messageId: null, mood: 'thinking'});
-      const result = await env.call({op: 'hint-turn', question: text});
-      if (!result?.hint) { node.remove(); userNode.remove(); ask(text); return; } // no hint available: the model answers
+      const version = historyVersion;
+      const result = await env.call({op: 'hint-turn', userId: user?.id, question: text});
+      if (version !== historyVersion) return;
+      if (!result?.hint) {
+        render({text: '', sources: [], finished: true, mood: 'sad',
+          error: 'Не удалось получить или сохранить подсказку. Повторите вопрос.'});
+        return;
+      }
       const h = result.hint;
       render({status: '', text: h.text, sources: h.sources || [], sourcesOpen: true, finished: true, error: null, card: null, messageId: h.message_id, mood: 'idle'});
     }
@@ -887,30 +1059,62 @@
     // ---------- questions to the mentor tab ----------
     const QSTATUS = {open: 'ждёт ответа', answered: 'отвечен'};
     const stamp = iso => { try { return new Date(iso).toLocaleString('ru-RU', {day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit'}); } catch { return ''; } };
+    function redirectButton(q) {
+      const review = el('button', 'q-review', 'Проверить передачу новому наставнику');
+      review.onclick = () => {
+        const panel = el('div', 'q-preview');
+        const confirm = el('button', 'q-confirm primary', 'Подтвердить передачу');
+        const cancel = el('button', 'q-cancel', 'Отмена');
+        panel.append(el('b', '', 'Получатель: ' + q.redirect_buddy_name),
+          el('div', '', 'Вопрос: ' + q.question), el('div', '', 'Контекст: ' + (q.context || 'нет')), confirm, cancel);
+        review.replaceWith(panel);
+        cancel.onclick = () => panel.replaceWith(review);
+        confirm.onclick = async () => {
+          if (!user?.canAsk || !panel.isConnected || confirm.disabled) return;
+          confirm.disabled = cancel.disabled = true;
+          qStatus.textContent = 'Передаю вопрос…';
+          const result = await env.call({op: 'question-redirect', userId: user?.id, id: q.id, buddyId: q.redirect_buddy_id});
+          if (!panel.isConnected) return;
+          qStatus.textContent = result?.ok ? 'Вопрос передан новому наставнику.' : result?.error || 'Проверьте статус вопроса.';
+          panel.remove();
+          await loadQuestions();
+        };
+      };
+      return review;
+    }
     function renderQuestions(list) {
       const box = $('.q-list');
-      if (!list.length) { box.replaceChildren(el('p', 'muted pad', 'Вопросов наставнику пока нет. Бади тоже передаёт сюда вопросы, на которые не нашёл ответа в базе знаний.')); return; }
+      if (!list.length) { box.replaceChildren(el('p', 'muted pad', 'Вопросов наставнику пока нет.')); return; }
       box.replaceChildren(...list.map(q => {
         const row = el('div', 'req');
         const head = el('div', 'req-head');
         head.append(el('b', '', stamp(q.created_at)), el('span', `pill ${q.status === 'answered' ? 'approved' : 'pending_approval'}`, QSTATUS[q.status] || q.status));
         row.append(head, el('div', '', q.question));
+        if (user?.canAsk && q.status === 'open' && q.id && q.redirect_buddy_id && q.redirect_buddy_name) {
+          row.append(redirectButton(q));
+        }
         if (q.answer) { const a = el('div', 'answer'); a.append(el('small', 'muted', 'Ответ наставника'), el('div', '', q.answer)); row.append(a); }
         return row;
       }));
     }
     async function loadQuestions() {
-      const result = await env.call({op: 'questions'});
+      const owner = user?.id;
+      $('.q-list').replaceChildren();
+      const result = await env.call({op: 'questions', userId: owner});
+      if (!signedIn || user?.id !== owner) return;
       if (result?.questions) renderQuestions(result.questions); else $('.q-list').replaceChildren(el('p', 'err', result?.error || 'Не удалось загрузить вопросы.'));
     }
     const qForm = $('.q-form'), qStatus = $('.q-status');
     qForm.addEventListener('submit', async event => {
       event.preventDefault();
+      if (!user?.canAsk) return;
       const text = String(new FormData(qForm).get('question') || '').trim();
       if (!text) { qStatus.textContent = 'Напишите вопрос.'; return; }
       const submit = qForm.querySelector('[type=submit]');
       submit.disabled = true; qStatus.textContent = 'Отправляю…';
-      const result = await env.call({op: 'question-create', question: text});
+      const version = sessionVersion;
+      const result = await env.call({op: 'question-create', userId: user?.id, question: text});
+      if (version !== sessionVersion) return;
       submit.disabled = false;
       if (!result?.question) { qStatus.textContent = result?.error || 'Не удалось отправить.'; return; }
       qForm.reset(); qStatus.textContent = 'Вопрос передан наставнику.';
@@ -938,7 +1142,9 @@
         ...(past.length ? [el('small', 'muted pad', 'Прошедшие'), ...past.slice(0, 20).map(e => row(e, true))] : []));
     }
     async function loadEvents() {
-      const result = await env.call({op: 'events'});
+      const version = sessionVersion;
+      const result = await env.call({op: 'events', userId: user?.id});
+      if (version !== sessionVersion) return;
       if (result?.events) renderEvents(result.events); else $('.e-list').replaceChildren(el('p', 'err', result?.error || 'Не удалось загрузить календарь.'));
     }
     const eForm = $('.e-form'), eStatus = $('.e-status');
@@ -952,7 +1158,9 @@
       const f = new FormData(eForm);
       const submit = eForm.querySelector('[type=submit]');
       submit.disabled = true; eStatus.textContent = 'Сохраняю…';
-      const result = await env.call({op: 'event-create', title: f.get('title'), description: f.get('description'), starts_at: f.get('starts_at'), ends_at: f.get('ends_at')});
+      const version = sessionVersion;
+      const result = await env.call({op: 'event-create', userId: user?.id, title: f.get('title'), description: f.get('description'), starts_at: f.get('starts_at'), ends_at: f.get('ends_at')});
+      if (version !== sessionVersion) return;
       submit.disabled = false;
       if (!result?.event) { eStatus.textContent = result?.error || 'Не удалось создать событие.'; return; }
       resetEventForm(); eStatus.textContent = 'Событие добавлено.';
@@ -964,25 +1172,53 @@
     function setBusy(value) {
       busy = value;
       sendButton.disabled = value;
+      review.disabled = value;
       if (!value && queued) { const next = queued; queued = null; ask(next); }
     }
     function finish(message, render) {
       if (message.op === 'view') { render(message.view); if (message.view.finished) setBusy(false); return; }
+      if (message.op === 'signed-out') { queued = null; void refreshSession(); }
       setBusy(false);
-      if (message.op === 'signed-out') void refreshSession();
     }
-    // The page goes along only when the question is about it. Decided here, in the browser,
-    // before anything leaves the machine: a selection is attached, or the question points at the page ("тут", "это",
-    // "на странице"), or the tab is a work tool the bot has hints for (wiki, Grafana, Jira, GitLab).
-    const POINTS_AT_PAGE = /(?<!\p{L})(это|эт[аоуие]|этот|этой|этом|этих|тут|здесь|вот|выделенн\p{L}*|страниц\p{L}*|экран\p{L}*)(?!\p{L})/iu;
-    const WORK_TOOL = /grafana|дашборд|dashboard|jira|тикет|issue|board|gitlab|github|merge.?request|pull.?request|wiki|confluence|вики|регламент|faq|памятк/i;
-    function wantsPage(text, force) {
-      if (!opt.pageContext) return false;
-      if (force) return true;
-      return Boolean(selection) || POINTS_AT_PAGE.test(text) || WORK_TOOL.test(`${document.title} ${location.hostname}`);
+    // Only the explicit preview reads the page. Confirmation sends that snapshot once.
+    const preview = $('.page-preview'), review = $('.page-review'), data = $('.page-data');
+    let pendingPage = null;
+    review.hidden = !opt.pageContext;
+    review.onclick = () => previewPage();
+    function cancelPreview() {
+      pendingPage = null;
+      data.textContent = '';
+      preview.hidden = true;
+      review.hidden = !opt.pageContext;
+      sendButton.hidden = false;
     }
-    // Readable text of the page (innerText, not HTML: no markup noise, a fraction of the size), only when the question
-    // is about the page. Never on a page with a password field (sign-in, payment); the AI service masks personal data.
+    $('.page-cancel').onclick = () => { cancelPreview(); input.focus(); };
+    $('.page-confirm').onclick = () => {
+      if (!pendingPage || busy || !signedIn) return;
+      const text = input.value.trim();
+      if (!text) { input.focus(); return; }
+      const page = pendingPage;
+      cancelPreview();
+      input.value = '';
+      ask(text, page);
+      rotateTip();
+    };
+    function previewPage(question) {
+      if (!opt.pageContext || !signedIn || busy) return;
+      if (readerOpen) closeDoc();
+      if (tab !== 'chat') showTab('chat');
+      if (question) input.value = question;
+      pendingPage = pageContext();
+      if (!pendingPage) return;
+      const {url, title, selection: selected, text} = pendingPage;
+      data.textContent = ['Адрес: ' + url, title && 'Заголовок: ' + title,
+        selected && 'Выделение: ' + selected, text && 'Текст: ' + text].filter(Boolean).join('\n');
+      data.scrollTop = 0;
+      preview.hidden = false;
+      review.hidden = true;
+      sendButton.hidden = true;
+      if (!input.value.trim()) input.focus(); else data.focus();
+    }
     const PAGE_TEXT_MAX = 5500;
     function pageText() {
       try {
@@ -993,11 +1229,10 @@
         return raw.length > PAGE_TEXT_MAX ? `${raw.slice(0, PAGE_TEXT_MAX)}…` : raw;
       } catch { return ''; }
     }
-    function pageContext(text, force = false) {
-      if (!wantsPage(text, force)) return null;
+    function pageContext() {
       const url = /^https?:/.test(location.protocol) ? `${location.origin}${location.pathname}` : '';
       if (!url) return null;
-      const pageBody = pageText();
+      const pageBody = selection ? '' : pageText();
       return {
         url: url.slice(0, 2000),
         ...(document.title ? {title: document.title.slice(0, 300)} : {}),
@@ -1005,24 +1240,28 @@
         ...(pageBody ? {text: pageBody} : {}),
       };
     }
-    function ask(text, {forcePage = false} = {}) {
+    function ask(text, page = null) {
       if (!text || !signedIn) return;
       if (busy) { queued = text; return; }
       if (readerOpen) closeDoc();
       if (tab !== 'chat') showTab('chat');
-      const page = pageContext(text, forcePage);
+      cancelPreview();
       const userNode = el('div', 'msg user', text);
       if (page?.selection) void store.set(KEYS.selTried, true);
-      if (page) userNode.append(el('span', 'ctx', page.selection ? '📄 страница + выделенный текст' : '📄 с учётом страницы'));
+      if (page) userNode.append(el('span', 'ctx', page.selection ? '📄 выделенный текст' : '📄 с учётом страницы'));
       log.append(userNode); scroll(true);
       setSelection('');
       setBusy(true);
       const render = assistantBubble();
-      abortCurrent = env.stream({op: 'chat', message: text, pageContext: page}, message => finish(message, render));
+      const version = historyVersion;
+      abortCurrent = env.stream({op: 'chat', userId: user?.id, message: text, pageContext: page}, message => {
+        if (version === historyVersion) finish(message, render);
+      });
     }
 
     $('.composer').addEventListener('submit', event => {
       event.preventDefault();
+      if (pendingPage) { data.focus(); return; }
       let text = input.value.trim();
       if (!text && tip) text = tip; // Enter on the empty field takes the suggestion shown in it
       if (!text || (busy && queued)) return;
@@ -1037,6 +1276,9 @@
     });
     $('.close').onclick = closeChat;
     $('.clear').onclick = async () => { // clears the chat and starts a new dialog
+      historyVersion++;
+      queued = null;
+      cancelPreview();
       abortCurrent?.();
       setBusy(false);
       await env.call({op: 'new-dialog'});
@@ -1064,11 +1306,8 @@
       };
     }
     $('.out').onclick = async () => { // signs out of the account everywhere (the site follows, see lib/sso.js)
-      abortCurrent?.();
-      setBusy(false);
+      clearAccount();
       await env.call({op: 'logout'});
-      log.replaceChildren();
-      readerOpen = false; tab = 'chat';
       await refreshSession();
     };
     $('.hide').onclick = event => {
@@ -1080,6 +1319,7 @@
 
     // ---------- selection on the page ----------
     function setSelection(text) {
+      cancelPreview();
       selection = text;
       chip.hidden = !text;
       $('.chip-text').textContent = text ? `Выделено: «${text.length > 70 ? `${text.slice(0, 70)}…` : text}»` : '';
@@ -1088,7 +1328,9 @@
     if (opt.pageContext) {
       const onMouseUp = event => {
         if (event.composedPath().includes(host)) return;
+        const version = sessionVersion;
         setTimeout(async () => {
+          if (version !== sessionVersion) return;
           const text = String(getSelection() || '').trim().replace(/\s+/g, ' ');
           if (text.length < 12) return;
           setSelection(text.slice(0, 2000));
@@ -1097,7 +1339,7 @@
           void store.set(KEYS.selCount, count);
           if (count % SELECTION_HINT_EVERY !== 0) return;
           void say('Спросить меня про выделенный текст?', {button: 'Это актуально?', mood: 'curious', ms: 8000,
-            onClick: async () => { await openChat(); ask('Это ещё актуально?'); }});
+            onClick: async () => { await openChat(); previewPage('Это ещё актуально?'); }});
         }, 0);
       };
       document.addEventListener('mouseup', onMouseUp);
@@ -1115,13 +1357,13 @@
         return;
       }
       if (!opt.pageContext) return;
-      const hint = (await env.call({op: 'hint', title: document.title, url: location.href}))?.hint;
+      const hint = (await env.call({op: 'hint', title: document.title, url: location.origin + location.pathname}))?.hint;
       const hintKey = `aiBuddyHint:${location.pathname}`;
       if (hint && signedIn && !sessionStorage.getItem(hintKey)) {
         sessionStorage.setItem(hintKey, '1');
         void say(hint.text, {button: hint.question ? 'Да, подскажи' : '', mood: 'curious', onClick: async () => {
           await openChat();
-          if (hint.question) ask(hint.question, {forcePage: true});
+          if (hint.question) previewPage(hint.question);
         }});
       }
     }
@@ -1131,11 +1373,20 @@
     if (opt.requests) {
       const pollRequests = async () => {
         if (document.hidden || !host.isConnected) return;
-        const {changes = []} = await env.call({op: 'requests'}) || {};
-        const last = changes[changes.length - 1];
-        if (!last) return;
-        const good = last.status === 'approved' || last.status === 'done';
-        void say(`${good ? '🎉 ' : ''}${last.text}`, {mood: good ? 'happy' : 'sad', onClick: openChat, queue: true});
+        const version = sessionVersion;
+        const includeList = !chat.hidden && !reqsPanel.hidden;
+        const {changes = [], requests, warning} = await env.call({op: 'requests', userId: user?.id, includeList}) || {};
+        if (version !== sessionVersion) return;
+        if (requests && !reqsPanel.hidden) renderRequests(requests, warning);
+        for (const change of changes) {
+          const decision = change.number && change.number + ':' + change.status;
+          if (decision && queue.some(item => item.decision === decision)) continue;
+          const receipt = {userId: change.userId, number: change.number, status: change.status};
+          const check = {op: 'request-unread', ...receipt};
+          const onShow = () => void env.call({op: 'request-shown', ...receipt});
+          const good = change.status === 'approved' || change.status === 'done';
+          void say(`${good ? '🎉 ' : ''}${change.text}`, {decision, check, onShow, mood: good ? 'happy' : 'sad', onClick: openChat, queue: true});
+        }
       };
       void pollRequests();
       const timer = setInterval(() => { void pollRequests(); }, 20000);
@@ -1145,7 +1396,7 @@
     return {
       host,
       show() { mountHost(); place(); },
-      remove() { abortCurrent?.(); for (const fn of cleanup) fn(); host.remove(); },
+      remove() { signedIn = false; refreshRequest++; clearAccount(); for (const fn of cleanup) fn(); host.remove(); },
       isShown: () => host.isConnected,
       hide() { host.remove(); },
       async syncPosition() { const at = fromStored(await store.get(KEYS.pos)); if (at) { pos = at; place(); } },
@@ -1286,7 +1537,9 @@
     .expired{flex:1;display:flex;flex-direction:column;justify-content:center;gap:8px;padding:24px}
 
     /* ввод */
-    .composer-wrap{border-top:1px solid var(--grey);padding:8px 16px 14px;background:var(--cream)}
+    .composer-wrap{min-height:0;overflow-y:auto;border-top:1px solid var(--grey);padding:8px 16px 14px;background:var(--cream)}
+    .page-preview{font-size:12px;margin-bottom:8px}.page-preview button,.page-review{font-size:12px;padding:5px 10px}
+    .page-data{max-height:14vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;padding:6px;background:white;margin:6px 0}
     .page-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px;margin-bottom:6px}
     .fb-why{display:flex;flex-direction:column;gap:6px;margin-top:6px}.fb-why textarea{width:100%;box-sizing:border-box;font:inherit;font-size:12px;padding:8px 10px;border:1px solid var(--grey);border-radius:12px;resize:vertical}.fb-why[hidden]{display:none}
     .clear{font-size:11px;padding:3px 14px;color:var(--muted);margin-left:auto;background:var(--grey-soft)}
@@ -1316,12 +1569,14 @@
     .r-form .two,.e-form .two{display:grid;grid-template-columns:1fr 1fr;gap:8px}
     .f-leave,.f-access{display:grid;gap:8px}
     .req{display:flex;flex-direction:column;gap:2px;padding:12px 16px;border-radius:20px;background:var(--grey-soft)}
+    .q-preview{display:grid;gap:8px;white-space:pre-wrap;overflow-wrap:anywhere}
     .req.dim{opacity:.6}
     a.req{text-decoration:none;color:inherit;cursor:pointer}a.req:hover{background:var(--pink-soft)}
     .open-portal{margin-top:2px;font-weight:700;color:var(--ink);text-decoration:underline;text-underline-offset:2px}
     .req-head{display:flex;align-items:center;gap:8px}
     .pill{font-size:11px;border-radius:999px;padding:2px 10px;background:#fff;color:var(--ink);font-weight:700}
     .pill.approved{background:var(--green)}.pill.rejected{background:var(--pink)}.pill.pending_approval{background:var(--pink-soft)}
+    .notice[data-tone=error]{background:transparent;color:var(--danger)}
     .notice{margin:0;padding:8px 14px;border-radius:14px;background:var(--green);color:var(--ink);font-size:13px;font-weight:600}
     .answer{margin-top:6px;padding:8px 12px;border-radius:14px;background:var(--pink-soft);font-size:13px}
     .pad{padding:8px 4px;margin:0}

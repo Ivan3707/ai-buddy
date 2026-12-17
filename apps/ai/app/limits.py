@@ -1,7 +1,6 @@
 """Usage limits (C3): per-user request rate and a daily token budget for the whole service.
 
-In-memory and per process: enough for one AI container in the demo. With several replicas the same
-counters would move to Redis (already in Avito's stack) without changing the call sites.
+Local early rejection for chat and mock. Paid attempts also need a durable reservation in budget.py.
 """
 from __future__ import annotations
 

@@ -1218,7 +1218,7 @@
             "bearerAuth": []
           }
         ],
-        "description": "Streams the assistant answer. Backend: validates input, loads/creates conversation, builds verified UserContext, calls AI /v1/chat/stream, re-emits events, persists both messages, and converts the AI `action` (ActionProposal) into a stored PendingAction emitted as `action` (BackendActionEvent). First event is `meta`. Event data schemas: #/components/schemas/BackendStreamEvent.",
+        "description": "Streams the assistant answer. Backend: validates input, loads/creates conversation, builds verified UserContext, calls AI /v1/chat/stream, re-emits events, persists both messages, and converts the AI `action` (ActionProposal) into a stored PendingAction emitted as `action` (BackendActionEvent). First event is `meta`. A failed write emits error instead of action or done. Event data schemas: #/components/schemas/BackendStreamEvent.",
         "requestBody": {
           "required": true,
           "content": {
@@ -1236,7 +1236,7 @@
               "text/event-stream": {
                 "schema": {
                   "type": "string",
-                  "description": "Server-Sent Events stream. Each event is `event: <type>` + `data: <JSON>` where JSON matches the schema of the same `type`. Order: [meta] status* (delta | status)* [sources] [action] done | error. The stream always ends with exactly one `done` or `error` event."
+                  "description": "Server-Sent Events stream. Each event is `event: <type>` + `data: <JSON>` where JSON matches the schema of the same `type`. Order: [meta] status* (delta | status)* [sources] ([action | form] done | error). Search results may precede a provider error. The stream always ends with exactly one `done` or `error` event."
                 }
               }
             }
@@ -1441,7 +1441,7 @@
             }
           }
         ],
-        "description": "Idempotent. Re-checks RBAC and params, executes once via the mock corporate service adapter. Repeated calls return the same result.",
+        "description": "Idempotent. Re-checks RBAC and params, executes once via the mock corporate service adapter. A retry returns the original number with the current decision and comment.",
         "responses": {
           "200": {
             "description": "Executed (or already executed)",
@@ -1449,6 +1449,24 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ActionResult"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No assigned recipient",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
                 }
               }
             }
@@ -1856,6 +1874,15 @@
                       "access_request"
                     ]
                   },
+                  "idempotency_key": {
+                    "type": "string",
+                    "minLength": 8,
+                    "maxLength": 128,
+                    "not": {
+                      "pattern": "[\\u0009-\\u000d\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+                    },
+                    "description": "Use a fresh key per form. Retry unchanged data with the same key. Legacy clients without keys create a new request each time."
+                  },
                   "params": {
                     "type": "object",
                     "additionalProperties": {
@@ -1875,6 +1902,52 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ServiceRequest"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Existing request and current status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceRequest"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No assigned team lead",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Key already used for different data",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
                 }
               }
             }
@@ -2086,7 +2159,7 @@
               "text/event-stream": {
                 "schema": {
                   "type": "string",
-                  "description": "Server-Sent Events stream. Each event is `event: <type>` + `data: <JSON>` where JSON matches the schema of the same `type`. Order: [meta] status* (delta | status)* [sources] [action] done | error. The stream always ends with exactly one `done` or `error` event."
+                  "description": "Server-Sent Events stream. Each event is `event: <type>` + `data: <JSON>` where JSON matches the schema of the same `type`. Order: [meta] status* (delta | status)* [sources] ([action | form] done | error). Search results may precede a provider error. The stream always ends with exactly one `done` or `error` event."
                 }
               }
             }
@@ -2131,8 +2204,44 @@
             }
           }
         ],
-        "description": "Buddy only: AI draft answer for an escalated question (AI /v1/mentor/draft).",
+        "description": "Only the currently assigned recipient can request a draft.",
         "responses": {
+          "429": {
+            "description": "Generation limit reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Question unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
           "200": {
             "description": "Draft",
             "content": {
@@ -2190,7 +2299,7 @@
             "bearerAuth": []
           }
         ],
-        "description": "Admin panel: all escalated questions grouped by topic (AI /v1/analytics/gaps). Moved from /api/analytics/gaps.",
+        "description": "Personal questions are private. Returns an empty report with unavailable_reason=private_questions.",
         "responses": {
           "200": {
             "description": "Report",
@@ -2283,7 +2392,7 @@
             }
           }
         ],
-        "description": "Any signed-in user: one knowledge-base document by the source id from chat events (AI /v1/kb/docs/{doc_id}). Opened in the chat when the user clicks a source.",
+        "description": "Any signed-in user: one knowledge-base document by the source id from chat events (published local Markdown or AI /v1/kb/docs/{doc_id} for remote sources). Opened in the chat when the user clicks a source.",
         "responses": {
           "200": {
             "description": "Document",
@@ -2398,6 +2507,24 @@
               }
             }
           },
+          "403": {
+            "description": "No assigned mentor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
           "422": {
             "description": "Empty question",
             "content": {
@@ -2427,7 +2554,39 @@
             "bearerAuth": []
           }
         ],
-        "description": "Teamlead only: requests of their interns for approval, newest first (buddies do not approve requests).",
+        "description": "Teamlead only. By default all pending requests and the latest 100 decisions. Pagination applies only to history.",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "pending_approval",
+                "history"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 100
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Success",
@@ -2453,6 +2612,24 @@
                       "intern_name": {
                         "type": "string"
                       }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid filter or pagination",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
                     }
                   }
                 }
@@ -2620,7 +2797,7 @@
             "bearerAuth": []
           }
         ],
-        "description": "Teamlead only: all accounts with role, profession, team, buddy/teamlead names, last login and the number of active sessions. Never returns password hashes, tokens or secrets.",
+        "description": "Teamlead only: currently assigned team accounts with role, profession, team, buddy/teamlead names, last login and the number of active sessions. Never returns password hashes, tokens or secrets.",
         "responses": {
           "200": {
             "description": "Accounts",
@@ -2732,7 +2909,7 @@
             "bearerAuth": []
           }
         ],
-        "description": "Any signed-in user: is the admin panel open for this role (teamlead, or everyone with ADMIN_OPEN_FOR_ALL=1).",
+        "description": "Any signed-in user: is the admin panel open for this role (teamlead only).",
         "responses": {
           "200": {
             "description": "Access",
@@ -2763,7 +2940,7 @@
             "bearerAuth": []
           }
         ],
-        "description": "Admin only: thumbs up/down counts under bot answers and the comments left under thumbs-down.",
+        "description": "Team feedback counts only. The legacy items array is empty.",
         "responses": {
           "200": {
             "description": "Feedback",
@@ -2935,6 +3112,12 @@
                         "null"
                       ],
                       "properties": {
+                        "daily_units_limit": {
+                          "type": "integer"
+                        },
+                        "daily_units_used": {
+                          "type": "integer"
+                        },
                         "daily_tokens_limit": {
                           "type": "integer"
                         },
@@ -3419,7 +3602,7 @@
             "bearerAuth": []
           }
         ],
-        "description": "Teamlead only: run the real hint worker tick now and report overdue tasks, hints before/after and up to 10 affected tasks.",
+        "description": "Teamlead only: create local help offers for assigned interns and report overdue tasks, hints before/after and up to 10 affected tasks.",
         "responses": {
           "200": {
             "description": "Result",
@@ -3516,7 +3699,7 @@
             "bearerAuth": []
           }
         ],
-        "description": "Buddy only: aggregated assistant metrics for own interns.",
+        "description": "Buddy or team lead: aggregated assistant metrics for own interns.",
         "responses": {
           "200": {
             "description": "Success",
@@ -4259,7 +4442,7 @@
             }
           }
         ],
-        "description": "DEMO ONLY (admin panel): mark every task of the intern's current checklists done so both reach 100% and the web app offers the checklist feedback form. Review tasks become verified and pending submissions are approved on behalf of the intern's buddy (comment 'Демо: ...'). Idempotent. Guarded like other admin routes: teamlead only, or any signed-in user with ADMIN_OPEN_FOR_ALL=1 (then an intern may pass their own id).",
+        "description": "DEMO ONLY (admin panel): mark every task of the intern's current checklists done so both reach 100% and the web app offers the checklist feedback form. Review tasks become verified and pending submissions are approved on behalf of the intern's buddy (comment 'Демо: ...'). Idempotent. Guarded by current assignment to this team lead.",
         "responses": {
           "200": {
             "description": "Done",
@@ -4444,6 +4627,140 @@
           },
           "409": {
             "description": "Task is locked or finished, or belongs to the previous profession track",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/questions/{id}/redirect": {
+      "post": {
+        "operationId": "redirectQuestion",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "description": "Intern confirms sending an open question and its context to the previewed current buddy.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "buddy_id"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "buddy_id": {
+                    "type": "string",
+                    "format": "uuid"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Transferred",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only interns may transfer their own questions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Question or assignment changed. Refresh and confirm again.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5026,6 +5343,11 @@
                 }
               }
             }
+          },
+          "pending_approvals_total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "All pending approvals before limiting the preview to 20."
           }
         }
       },
@@ -5146,7 +5468,7 @@
           },
           "cached": {
             "type": "boolean",
-            "description": "Served from the answer cache of frequent KB questions"
+            "description": "Legacy field. Generated answers are never reused"
           },
           "latency_ms": {
             "type": "integer"
@@ -5178,10 +5500,12 @@
             "type": "string",
             "enum": [
               "llm_unavailable",
+              "ai_unavailable",
               "timeout",
               "internal",
               "rate_limited"
-            ]
+            ],
+            "description": "ai_unavailable is emitted only by the backend when the AI service is unreachable."
           },
           "message": {
             "type": "string",
@@ -5270,6 +5594,12 @@
         ],
         "description": "Unanswered/escalated questions grouped by topic: what is missing in the knowledge base.",
         "properties": {
+          "unavailable_reason": {
+            "type": "string",
+            "enum": [
+              "private_questions"
+            ]
+          },
           "total_questions": {
             "type": "integer"
           },
@@ -5617,6 +5947,13 @@
           "intern_name": {
             "type": "string"
           },
+          "redirect_buddy_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "redirect_buddy_name": {
+            "type": "string"
+          },
           "question": {
             "type": "string"
           },
@@ -5685,8 +6022,36 @@
               "$ref": "#/components/schemas/Source"
             }
           },
+          "form": {
+            "type": "object",
+            "required": [
+              "type",
+              "prefill"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "leave_request",
+                  "access_request",
+                  "note",
+                  "event",
+                  "mentor_question"
+                ]
+              },
+              "prefill": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              }
+            }
+          },
           "action": {
             "$ref": "#/components/schemas/PendingAction"
+          },
+          "request": {
+            "$ref": "#/components/schemas/ServiceRequest"
           },
           "finish_reason": {
             "type": "string"
@@ -5725,7 +6090,7 @@
           "comment": {
             "type": "string",
             "maxLength": 1000,
-            "description": "What was wrong; only kept with rating=down. Shown to the admin, not to mentors."
+            "description": "What was wrong; only kept with rating=down. Not exposed through the admin panel."
           }
         }
       },
@@ -6070,6 +6435,10 @@
           "due_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "clear_due_at": {
+            "type": "boolean",
+            "description": "Set true to remove the deadline for this intern, including a catalog deadline. Cannot be combined with a due_at value."
           }
         }
       },
@@ -6097,26 +6466,38 @@
       },
       "ChatMetrics": {
         "type": "object",
-        "description": "Product metrics for the demo dashboard / presentation",
+        "description": "Independent event counts. Successful generation does not establish resolution.",
+        "required": [
+          "questions_total",
+          "answered_by_bot",
+          "chat_errors",
+          "direct_questions",
+          "escalated_to_mentor",
+          "actions_executed"
+        ],
         "properties": {
           "questions_total": {
-            "type": "integer"
+            "type": "integer",
+            "description": "All user messages, including hints and turns without recorded outcomes."
           },
           "answered_by_bot": {
-            "type": "integer"
+            "type": "integer",
+            "description": "Chat turns with recorded answered completion and non-empty text."
+          },
+          "chat_errors": {
+            "type": "integer",
+            "description": "Recorded failed or interrupted chat turns."
+          },
+          "direct_questions": {
+            "type": "integer",
+            "description": "Mentor questions without a linked chat proposal."
           },
           "escalated_to_mentor": {
-            "type": "integer"
-          },
-          "deflection_rate": {
-            "type": "number",
-            "description": "1 - escalated/questions"
+            "type": "integer",
+            "description": "Confirmed mentor questions linked to chat proposals."
           },
           "actions_executed": {
             "type": "integer"
-          },
-          "estimated_mentor_minutes_saved": {
-            "type": "number"
           }
         }
       },

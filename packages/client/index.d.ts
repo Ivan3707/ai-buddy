@@ -26,7 +26,7 @@ export type ChatResponse = { answer: string; sources: { id: string; title: strin
 export type ProgressResponse = { user_id: string; total_items: number; completed_items: number; completion_percent: number; common: Checklist; professional: Checklist };
 export type ChecklistType = 'common' | 'professional';
 /** Per-intern change of one task; omitted fields keep their value. */
-export type InternTaskPatch = { title?: string; description?: string; expected_result?: string; estimated_minutes?: number; due_at?: string };
+export type InternTaskPatch = { title?: string; description?: string; expected_result?: string; estimated_minutes?: number; due_at?: string; clear_due_at?: boolean };
 /** DEMO admin action result. */
 export type DemoCompletion = { intern_id: string; items_completed: number; submissions_approved: number };
 export type CorporateProfile = { id: string; email: string; role: Role; profession?: Profession; department: string; team: string; manager_id?: string; buddy_id?: string; allowed_tools: string[] };

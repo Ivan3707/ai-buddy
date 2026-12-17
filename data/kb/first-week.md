@@ -1,4 +1,5 @@
 ---
+visibility: public
 id: first-week
 title: Памятка первой недели
 url: https://wiki.demo.local/onboarding/first-week

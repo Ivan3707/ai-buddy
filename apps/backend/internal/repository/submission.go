@@ -252,7 +252,7 @@ func (r *SubmissionRepository) ListPendingByBuddyID(
 		JOIN user_checklist_progress AS p ON p.id = s.progress_id
 		JOIN users AS u ON u.id = p.user_id
 		JOIN checklist_items AS ci ON ci.id = p.checklist_item_id
-		WHERE s.status = 'pending' AND u.buddy_id = $1 AND p.hidden_at IS NULL
+		WHERE s.status = 'pending' AND u.active AND u.buddy_id = $1 AND p.hidden_at IS NULL
 		ORDER BY s.submitted_at ASC, s.id ASC
 	`
 

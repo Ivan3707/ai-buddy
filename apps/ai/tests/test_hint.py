@@ -60,3 +60,8 @@ def test_validation_and_helpers():
     assert clean("a [1, 2] b  [3]") == "a b"
     msgs = build_messages(HintRequest(title="T"), [])
     assert msgs[0]["role"] == "system" and "Описание" not in msgs[1]["content"]
+
+
+def test_budget_limit_explained():
+    response = llm_client(TextLLM(error=LLMError("budget"))).post("/hint", json={"title":"x"})
+    assert response.status_code == 429 and "лимит" in response.json()["message"]
