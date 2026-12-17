@@ -5,7 +5,8 @@ permissions:
 
 jobs:
   checks:
-    runs-on: ubuntu-latest
+    # Playwright 1.56.1 поддерживает установку Chromium на Ubuntu 24.04.
+    runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
       LLM_PROVIDER: mock
